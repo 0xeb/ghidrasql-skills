@@ -1,12 +1,12 @@
 # SQL Functions
 
-Complete catalog. **22 distinct names, 23 registrations** (`search_snippet` registers at arity 2 *and* 3 sharing one name).
+Complete catalog. **21 distinct names, 22 registrations** (`search_snippet` registers at arity 2 *and* 3 sharing one name).
 
 Verify live with:
 
 ```sql
 SELECT name, narg FROM pragma_function_list
-WHERE name IN ('decompile','rename_local','set_local_type','parse_decls',
+WHERE name IN ('rename_local','set_local_type','parse_decls',
                'cache_stats','cache_invalidate','cache_invalidate_all',
                'save_database','discard_changes','refresh_database',
                'program_revision','rebuild_strings','string_count','hex',
@@ -20,15 +20,15 @@ ORDER BY name, narg;
 - `rename_local(func_addr, local_id, new_name)` — rename via direct RPC. Equivalent to `UPDATE decomp_lvars SET name = ... WHERE func_addr = ... AND local_id = ...`.
 - `set_local_type(func_addr, local_id, new_type)` — same shape, type edit.
 
-## Decompile
+## Pseudocode
 
-- `decompile(func_addr)` — returns the full pseudocode text. **Single argument only — no force-flag.** Faster than `SELECT text FROM pseudocode WHERE func_addr = ...` when you only need the text.
+`pseudocode` is the full-function decompiler table. Use `func_addr` for deterministic reads; exact `func_name = ...` is also pushed down. `decomp_lvars` has the same exact `func_name` pushdown for name-scoped local discovery.
 
-On libghidra live sources, `decompile()` results are reused while the native freshness token is unchanged and refreshed automatically after ghidrasql edits, external host edits, or active-program switches. Inside a batched script, drop the cached surface first when you need to force a rebuild:
+On libghidra live sources, `pseudocode` rows are reused while the native freshness token is unchanged and refreshed automatically after ghidrasql edits, external host edits, or active-program switches. Inside a batched script, drop the cached surface first when you need to force a rebuild:
 
 ```sql
 SELECT cache_invalidate('pseudocode');
-SELECT decompile(0x401000);
+SELECT text FROM pseudocode WHERE func_addr = 0x401000;
 ```
 
 ## Type Import
@@ -57,7 +57,7 @@ SELECT decompile(0x401000);
 ## Formatting / Housekeeping
 
 - `hex(value)` — `"0x"`-prefixed uppercase hex string for an int64. Note: SQLite ships its own `hex()` (returns lowercase BLOB hex). ghidrasql overrides for int64 inputs; verify with `SELECT hex(0x401000)` returning `"0x401000"`.
-- `program_revision()` — Ghidra's native modification number for live sources. Matches `db_info.revision`.
+- `program_revision()` — Ghidra's native modification number for live sources. Matches `binary.revision`.
 - `string_count()` — live count of detected strings.
 - `rebuild_strings()` — refresh string-table cache and return new count.
 
@@ -84,6 +84,13 @@ SELECT set_local_type(0x401000, 'arg0', 'char *');   -- write
 SELECT cache_invalidate('decomp_lvars');              -- drop the cache built earlier in the same batch
 SELECT local_id, name, type FROM decomp_lvars         -- fresh read
 WHERE func_addr = 0x401000;
+```
+
+Name-scoped local reads are also pushed down:
+
+```sql
+SELECT func_addr, local_id, name, type FROM decomp_lvars
+WHERE func_name = 'main';
 ```
 
 ## Notes

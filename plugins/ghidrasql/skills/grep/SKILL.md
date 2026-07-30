@@ -27,10 +27,10 @@ Route to:
 
 ## LIKE Semantics
 
-SQLite's `LIKE` is **case-insensitive by default** (`PRAGMA case_sensitive_like` defaults to off). `%` matches any substring, `_` matches a single character. For literal `%` or `_`, escape with `ESCAPE '\\'`:
+SQLite's `LIKE` is **case-insensitive by default** (`PRAGMA case_sensitive_like` defaults to off). `%` matches any substring, `_` matches a single character. For literal `%` or `_`, escape with `ESCAPE '\'` (the escape argument must be exactly one character; SQLite does **not** interpret C-style backslash escapes inside string literals, so `'\\'` is a two-character string and is rejected):
 
 ```sql
-SELECT name FROM funcs WHERE name LIKE '%a\_b%' ESCAPE '\\';
+SELECT name FROM funcs WHERE name LIKE '%a\_b%' ESCAPE '\';
 ```
 
 For regex-shape matching, SQLite has `REGEXP` only if a regex extension is loaded — ghidrasql does not load one. Use `LIKE` patterns or fall back to substring tests with `INSTR(...)`.
@@ -40,7 +40,7 @@ For regex-shape matching, SQLite has `REGEXP` only if a regex extension is loade
 Function name search:
 
 ```sql
-SELECT name, printf('0x%X', address) AS addr
+SELECT name, printf('0x%X', addr) AS addr
 FROM funcs
 WHERE name LIKE '%config%'
 ORDER BY name
@@ -50,7 +50,7 @@ LIMIT 50;
 Symbol search (`namespace` carries the Ghidra namespace path — `Global`, `kernel32.dll`, etc.):
 
 ```sql
-SELECT printf('0x%X', address) AS addr, name, namespace, symbol_kind
+SELECT printf('0x%X', addr) AS addr, name, namespace, symbol_kind
 FROM names
 WHERE name LIKE '%socket%'
 ORDER BY name
@@ -62,7 +62,7 @@ LIMIT 50;
 Imports:
 
 ```sql
-SELECT printf('0x%X', address) AS addr, name, module
+SELECT printf('0x%X', addr) AS addr, name, module
 FROM imports
 WHERE name LIKE '%Crypt%'
 ORDER BY name;
@@ -71,7 +71,7 @@ ORDER BY name;
 **If `SELECT COUNT(*) FROM imports;` returns 0** (some PE binaries — packed, stripped, unusual — leave `imports` empty and surface IAT entries as `data_items`):
 
 ```sql
-SELECT printf('0x%X', address) AS addr, name
+SELECT printf('0x%X', addr) AS addr, name
 FROM data_items
 WHERE name LIKE 'PTR_%Crypt%'
 ORDER BY name;
@@ -82,8 +82,8 @@ Use this fallback whenever `imports` is empty but the binary clearly imports OS 
 Exports:
 
 ```sql
-SELECT printf('0x%X', address) AS addr, name
-FROM exports
+SELECT printf('0x%X', addr) AS addr, name
+FROM entries
 WHERE name LIKE '%Init%'
 ORDER BY name;
 ```
@@ -109,7 +109,7 @@ ORDER BY parent_type_name, member_name;
 Strings (route to `data` skill for the full surface):
 
 ```sql
-SELECT printf('0x%X', address) AS addr, content
+SELECT printf('0x%X', addr) AS addr, content
 FROM strings
 WHERE content LIKE '%license%'
 LIMIT 30;
@@ -120,10 +120,10 @@ LIMIT 30;
 For "find every entity matching X across functions, symbols, types, and strings", the `jump_entities` view is a unified entity catalog you can pattern-match against:
 
 ```sql
-SELECT entity_kind, name, address
+SELECT kind, name, addr
 FROM jump_entities
 WHERE name LIKE '%Crypt%'
-ORDER BY entity_kind, name
+ORDER BY kind, name
 LIMIT 50;
 ```
 

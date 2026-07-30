@@ -21,11 +21,11 @@ Suppose `0x401100`, `0x401200`, `0x401300`.
 
 ```sql
 SELECT printf('0x%X', func_addr) AS func,
-       printf('0x%X', ea) AS site,
+       printf('0x%X', addr) AS site,
        expr
 FROM ctree_v_derefs
 WHERE func_addr IN (0x401100, 0x401200, 0x401300)
-ORDER BY func_addr, ea;
+ORDER BY func_addr, addr;
 ```
 
 Hand-correlate the operand expressions. Imagine the result:
@@ -58,7 +58,7 @@ ORDER BY line, column;
 Or pull the whole pseudocode and read the relevant block:
 
 ```sql
-SELECT decompile(0x401100);
+SELECT text FROM pseudocode WHERE func_addr = 0x401100;
 ```
 
 Suppose:
@@ -98,9 +98,9 @@ INSERT INTO apply_type_param (func_addr, ordinal, type_name) VALUES (0x401300, 0
 
 -- Force re-decompile
 SELECT cache_invalidate('pseudocode');
-SELECT decompile(0x401100);
-SELECT decompile(0x401200);
-SELECT decompile(0x401300);
+SELECT text FROM pseudocode WHERE func_addr = 0x401100;
+SELECT text FROM pseudocode WHERE func_addr = 0x401200;
+SELECT text FROM pseudocode WHERE func_addr = 0x401300;
 ```
 
 ## Step 5 — Verify accesses now read like source
@@ -113,7 +113,7 @@ SET member_type = 'uint16_t'
 WHERE parent_type_name = 'Session' AND member_name = 'name_len';
 
 SELECT cache_invalidate('pseudocode');
-SELECT decompile(0x401100);
+SELECT text FROM pseudocode WHERE func_addr = 0x401100;
 ```
 
 ## Step 6 — Tag progress

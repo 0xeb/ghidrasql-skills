@@ -51,13 +51,13 @@ The cheapest seed is leaf functions. ghidrasql exposes two leaf-function views:
 
 ```sql
 -- Leaf via decompiler call graph (preferred — uses ctree_v_calls)
-SELECT printf('0x%X', address) AS addr, name
+SELECT printf('0x%X', addr) AS addr, name
 FROM ctree_v_leaf_funcs
 ORDER BY name
 LIMIT 50;
 
 -- Leaf via disassembly call graph (fallback when decompiler is slow)
-SELECT printf('0x%X', address) AS addr, name
+SELECT printf('0x%X', addr) AS addr, name
 FROM disasm_v_leaf_funcs
 ORDER BY name
 LIMIT 50;
@@ -66,9 +66,9 @@ LIMIT 50;
 Filter to non-trivial leaves (some are short stubs):
 
 ```sql
-SELECT printf('0x%X', l.address) AS addr, l.name, f.size
+SELECT printf('0x%X', l.addr) AS addr, l.name, f.size
 FROM ctree_v_leaf_funcs l
-JOIN funcs f ON f.address = l.address
+JOIN funcs f ON f.addr = l.addr
 WHERE f.size BETWEEN 64 AND 2048
 ORDER BY f.size DESC
 LIMIT 30;
@@ -81,9 +81,9 @@ INSERT OR IGNORE INTO function_tags (name, comment)
 VALUES ('progress:seed', 're-source seed set, picked from ctree_v_leaf_funcs');
 
 INSERT INTO function_tag_mappings (func_addr, tag_name)
-SELECT address, 'progress:seed'
+SELECT addr, 'progress:seed'
 FROM ctree_v_leaf_funcs
-WHERE address IN (SELECT address FROM funcs WHERE size BETWEEN 64 AND 2048)
+WHERE addr IN (SELECT addr FROM funcs WHERE size BETWEEN 64 AND 2048)
 LIMIT 30;
 ```
 
@@ -91,13 +91,13 @@ LIMIT 30;
 
 For each seed, hand off to `annotations` with the standard mutation loop:
 
-1. `SELECT decompile(addr);` — read.
-2. `SELECT local_id, name, type FROM decomp_lvars WHERE func_addr = addr;` — discover variables.
+1. `SELECT text FROM pseudocode WHERE func_addr = 0xADDR;` — read.
+2. `SELECT local_id, name, type FROM decomp_lvars WHERE func_addr = 0xADDR;` — discover variables. If only the name is known, exact `func_name = 'name'` is also pushed down for discovery.
 3. Apply types via `apply_type_param` / `apply_type_local` / `set_local_type()`.
-4. Rename meaningful locals via `rename_local(addr, local_id, new_name)`.
-5. Set the function's prototype: `UPDATE funcs SET signature = '...' WHERE address = addr;`.
-6. Plate-comment the function: `INSERT INTO comments (address, comment, source) VALUES (addr, 'summary', 'plate');`.
-7. Tag progress: `INSERT INTO function_tag_mappings (func_addr, tag_name) VALUES (addr, 'progress:annotated');`.
+4. Rename meaningful locals via `rename_local(0xADDR, local_id, new_name)`.
+5. Set the function's prototype: `UPDATE funcs SET prototype = '...' WHERE addr = 0xADDR;`.
+6. Plate-comment the function: `INSERT INTO comments (addr, comment, source) VALUES (0xADDR, 'summary', 'plate');`.
+7. Tag progress: `INSERT INTO function_tag_mappings (func_addr, tag_name) VALUES (0xADDR, 'progress:annotated');`.
 8. `SELECT save_database();`.
 
 If the decompilation now "looks like source", drop the `seed` tag and move up.
@@ -123,7 +123,7 @@ SELECT printf('0x%X', cp.caller) AS addr,
        cp.done_callees, cp.total_callees,
        round(100.0 * cp.done_callees / NULLIF(cp.total_callees, 0), 1) AS pct
 FROM caller_progress cp
-JOIN funcs f ON f.address = cp.caller
+JOIN funcs f ON f.addr = cp.caller
 WHERE cp.done_callees >= cp.total_callees
   AND cp.caller NOT IN (SELECT func_addr FROM annotated)
 ORDER BY cp.total_callees DESC
@@ -154,11 +154,11 @@ WITH candidates AS (
   SELECT DISTINCT func_addr FROM function_params WHERE param_type = 'void *'
 )
 SELECT printf('0x%X', d.func_addr) AS func,
-       printf('0x%X', d.ea) AS site,
+       printf('0x%X', d.addr) AS site,
        d.expr
 FROM ctree_v_derefs d
 JOIN candidates c ON c.func_addr = d.func_addr
-ORDER BY d.func_addr, d.ea
+ORDER BY d.func_addr, d.addr
 LIMIT 100;
 ```
 
@@ -189,11 +189,11 @@ Re-decompile each affected function and verify the new field accesses look right
 
 ```sql
 -- libghidra live mode: reuses cache until the native freshness token changes, then refreshes automatically
-SELECT decompile(<callee_addr>);  -- substitute each affected callee
+SELECT text FROM pseudocode WHERE func_addr = <callee_addr>;  -- substitute each affected callee
 
 -- inside a batched script, drop the cache first so the re-decompile sees fresh data:
 --   SELECT cache_invalidate('pseudocode');
---   SELECT decompile(<callee_addr>);
+--   SELECT text FROM pseudocode WHERE func_addr = <callee_addr>;
 ```
 
 If a field access still looks wrong, refine the struct (`UPDATE type_members SET member_type = ...` or `INSERT INTO type_members ...`) and re-decompile.
@@ -215,10 +215,10 @@ Cross-session resume:
 
 ```sql
 -- "What's left to annotate?"
-SELECT printf('0x%X', f.address) AS addr, f.name, f.size
+SELECT printf('0x%X', f.addr) AS addr, f.name, f.size
 FROM funcs f
 LEFT JOIN function_tag_mappings m
-       ON m.func_addr = f.address AND m.tag_name = 'progress:annotated'
+       ON m.func_addr = f.addr AND m.tag_name = 'progress:annotated'
 WHERE m.func_addr IS NULL
 ORDER BY f.size DESC
 LIMIT 30;

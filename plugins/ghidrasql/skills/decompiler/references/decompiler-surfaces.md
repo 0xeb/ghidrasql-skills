@@ -5,16 +5,16 @@
 Full-function text:
 
 ```sql
-SELECT decompile(0x401000);
-```
-
-Structured pseudocode (single row, the entire function in `text`):
-
-```sql
 SELECT text FROM pseudocode WHERE func_addr = 0x401000;
 ```
 
-`pseudocode` returns at most one row per function. The `text` column contains the entire decompilation as a single string.
+Name-scoped pseudocode:
+
+```sql
+SELECT func_addr, text FROM pseudocode WHERE func_name = 'main';
+```
+
+`pseudocode` returns at most one row per function. The `text` column contains the entire decompilation as a single string. Prefer `func_addr` when you already know the address; exact `func_name = ...` is pushed down and can return multiple rows if names collide.
 
 ## Local Variables
 
@@ -22,9 +22,13 @@ SELECT text FROM pseudocode WHERE func_addr = 0x401000;
 SELECT local_id, name, type, storage
 FROM decomp_lvars
 WHERE func_addr = 0x401000;
+
+SELECT func_addr, local_id, name, type, storage
+FROM decomp_lvars
+WHERE func_name = 'main';
 ```
 
-`local_id` is a stable Ghidra identifier (`arg0`, `arg1`, ..., `var_24`, `local_8`, ...). `storage` looks like `"Stack[0x4]:4"` for stack locals or a register name (`"EAX:4"`) for register-allocated locals.
+`decomp_lvars` supports the same exact name-scoped read pattern as `pseudocode`; it can return multiple functions if names collide. `local_id` is a stable Ghidra identifier (`arg0`, `arg1`, ..., `var_24`, `local_8`, ...). `storage` looks like `"Stack[0x4]:4"` for stack locals or a register name (`"EAX:4"`) for register-allocated locals.
 
 Use the exact `local_id` you just read for writes:
 
@@ -61,6 +65,67 @@ FROM decomp_tokens
 WHERE func_addr = 0x401000 AND kind = 'variable';
 ```
 
+## Low-IR: P-code Ops
+
+`pcode_ops` is Ghidra's **P-code** op stream — the real register-transfer IR below the
+token/AST layer, and the Ghidra leg of the cross-tool low-IR. By default the **high**
+(refined SSA) rung; add `AND maturity='raw'` for **raw** per-instruction, non-SSA P-code
+(~3.5× more ops, no MULTIEQUAL/INDIRECT/CAST/PTRADD — machine-level). Each row is one
+`PcodeOp` in intra-function order, canonical mnemonic in `op`.
+
+```sql
+SELECT seq, addr, op, has_output, output_kind, input_count
+FROM pcode_ops
+WHERE func_addr = 0x401000
+ORDER BY seq;
+
+-- Raw (non-SSA) machine-level P-code of the same function
+SELECT seq, op FROM pcode_ops WHERE func_addr = 0x401000 AND maturity = 'raw' ORDER BY seq;
+```
+
+Columns: `func_addr`, `seq`, `addr` (NULL only when no source address exists; a real address
+zero remains integer `0`), `op` (canonical mnemonic),
+`has_output`, `output_kind` (`reg`/`imm`/`mem`/`result`/`var` — NULL when no output),
+`output_size`, `input_count`, `is_ssa` (1 high / 0 raw), `maturity` (`high`\|`raw`),
+`stage` (`ssa`\|`raw`). `maturity`/`stage` are passthrough filters (push down through
+`ir_ops`). Discover rungs with `SELECT * FROM ir_maturities`.
+
+Always scope by `func_addr`: the filtered path is one `GetPcode` RPC for a single
+function. An unfiltered scan decompiles every function once (P-code is per-function).
+
+**`pcode_varnodes`** — the P-code value operands (one row per op output + each input),
+projected onto the 5-kind model: `func_addr`, `op_seq` (joins `pcode_ops.seq`),
+`operand_index`, `role` (`out`/`in`), `kind`, `space`, `offset`, `size`, `maturity`,
+`stage`. The unified `ir_operands` view projects it.
+
+### Canonical low-IR views (`ir_ops` + `ir_v_*` + `ir_operands` + `ir_maturities`)
+
+`ir_ops` is the **canonical cross-tool projection** over `pcode_ops`: `func_addr`, `seq`,
+`addr`, `op` (canonical), `native_op` (== `op` here, P-code is the anchor), `is_ssa`
+(maturity-dependent), `maturity`, `stage`. The same `ir_ops` shape is meant to hold on
+every family tool, so portable SQL can join/compare IR across engines.
+
+```sql
+SELECT op, native_op, is_ssa, maturity FROM ir_ops WHERE func_addr = 0x401000 ORDER BY seq;
+
+-- Each op with its operands (engine-agnostic)
+SELECT o.seq, o.op, p.role, p.kind FROM ir_ops o
+JOIN ir_operands p ON p.func_addr = o.func_addr AND p.op_seq = o.seq
+WHERE o.func_addr = 0x401000 ORDER BY o.seq, p.operand_index;
+```
+
+The `ir_v_*` **semantic views** classify the op stream engine-agnostically — each is
+`func_addr`, `seq`, `addr`, `op`, scoped by `func_addr`:
+
+- `ir_v_calls` — CALL / CALLIND / CALLOTHER
+- `ir_v_mem_writes` — STORE
+- `ir_v_mem_reads` — LOAD
+- `ir_v_branches` — BRANCH / CBRANCH / BRANCHIND / RETURN
+- `ir_v_arith` — integer/float arithmetic (INT_ADD, INT_SUB, FLOAT_MULT, ...)
+
+`sql_capabilities` advertises `feature.ir_ops` so portable SQL can feature-detect the
+surface (`SELECT state FROM sql_capabilities WHERE feature = 'feature.ir_ops';`).
+
 ## Parameters
 
 ```sql
@@ -77,7 +142,7 @@ Writable: `param_name`, `param_type`. Use the exact `ordinal` from the read.
 `decomp_comments` carries comments anchored at decompiler tokens (separate from raw-address `comments`):
 
 ```sql
-SELECT address, comment, source
+SELECT addr, comment, source
 FROM decomp_comments
 WHERE func_addr = 0x401000;
 ```
@@ -88,4 +153,4 @@ See the main skill file for the full table. Critical reminder: `ctree*` views ar
 
 ## Reminder
 
-Decompiler-backed tables are on-demand surfaces. Keep them tightly scoped by `func_addr`. In libghidra live mode, materialized rows can be reused while the native freshness token is unchanged and refresh automatically after host-side edits change Ghidra's modification number or after the active program changes. Inside a batched script, drop the cache after a write (`SELECT cache_invalidate('pseudocode');`) before re-reading when you need an explicit rebuild.
+Decompiler-backed tables are on-demand surfaces. Keep them tightly scoped by `func_addr`; exact `func_name = ...` is also safe for `pseudocode` and `decomp_lvars`. In libghidra live mode, materialized rows can be reused while the native freshness token is unchanged and refresh automatically after host-side edits change Ghidra's modification number or after the active program changes. Inside a batched script, drop the cache after a write (`SELECT cache_invalidate('pseudocode');`) before re-reading when you need an explicit rebuild.

@@ -3,9 +3,9 @@
 ## Orphan Functions
 
 ```sql
-SELECT f.name, printf('0x%X', f.address) AS addr
+SELECT f.name, printf('0x%X', f.addr) AS addr
 FROM funcs f
-LEFT JOIN callers c ON c.func_addr = f.address
+LEFT JOIN callers c ON c.func_addr = f.addr
 WHERE c.func_addr IS NULL
 ORDER BY f.size DESC
 LIMIT 20;
@@ -25,12 +25,12 @@ callee_counts AS (
   GROUP BY func_addr
 )
 SELECT f.name,
-       printf('0x%X', f.address) AS addr,
+       printf('0x%X', f.addr) AS addr,
        COALESCE(cr.caller_cnt, 0) AS caller_cnt,
        COALESCE(ce.callee_cnt, 0) AS callee_cnt
 FROM funcs f
-LEFT JOIN caller_counts cr ON cr.func_addr = f.address
-LEFT JOIN callee_counts ce ON ce.func_addr = f.address
+LEFT JOIN caller_counts cr ON cr.func_addr = f.addr
+LEFT JOIN callee_counts ce ON ce.func_addr = f.addr
 ORDER BY caller_cnt + callee_cnt DESC
 LIMIT 20;
 ```
@@ -40,20 +40,20 @@ LIMIT 20;
 ```sql
 SELECT dst_func_name AS import_name, COUNT(DISTINCT src_func_addr) AS callers
 FROM callgraph_edges
-WHERE dst_func_addr IN (SELECT address FROM imports)
+WHERE dst_func_addr IN (SELECT addr FROM imports)
 GROUP BY dst_func_name
 ORDER BY callers DESC
 LIMIT 20;
 ```
 
 If `imports` is empty (some PE binaries — packed, stripped, or unusually
-crafted — Ghidra exposes IAT slots as `data_items` named `PTR_<API>_<addr>`),
+crafted — Ghidra exposes IAT slots as `data_items` named `PTR_<API>_<address>`),
 fan-in over those instead:
 
 ```sql
 SELECT d.name AS import_name, COUNT(DISTINCT ce.src_func_addr) AS callers
 FROM data_items d
-JOIN callgraph_edges ce ON ce.dst_func_addr = d.address
+JOIN callgraph_edges ce ON ce.dst_func_addr = d.addr
 WHERE d.name LIKE 'PTR_%'
 GROUP BY d.name
 ORDER BY callers DESC
@@ -107,7 +107,7 @@ SELECT printf('0x%X', h.func_addr) AS func_addr,
        COALESCE(f.name, printf('sub_%X', h.func_addr)) AS func_name,
        h.depth
 FROM call_hierarchy h
-LEFT JOIN funcs f ON f.address = h.func_addr
+LEFT JOIN funcs f ON f.addr = h.func_addr
 ORDER BY h.depth, h.func_addr;
 ```
 
@@ -155,13 +155,13 @@ WITH neighborhood AS (
   FROM xref_index
   WHERE dst_func_addr = 0x401030
 )
-SELECT printf('0x%X', from_ea) AS from_ea,
-       printf('0x%X', to_ea) AS to_ea,
+SELECT printf('0x%X', from_addr) AS from_addr,
+       printf('0x%X', to_addr) AS to_addr,
        kind,
        printf('0x%X', src_func_addr) AS src_func_addr,
        printf('0x%X', dst_func_addr) AS dst_func_addr
 FROM neighborhood
-ORDER BY from_ea, to_ea;
+ORDER BY from_addr, to_addr;
 ```
 
 ## String and Import Traversal
@@ -184,4 +184,4 @@ LIMIT 30;
 - Keep recursive CTEs bounded and carry a visited-path guard to avoid graph explosions.
 - Use `xref_index` when the query needs `src_func_addr` or `dst_func_addr`; it is the pre-attributed xref surface.
 - Aggregate in a CTE and join once instead of using correlated `COUNT(*)` subqueries per function.
-- Filter `pseudocode`, `decomp_lvars`, and `decomp_tokens` by `func_addr` before joining graph results into decompiler-heavy queries.
+- Filter `pseudocode`, `decomp_lvars`, and `decomp_tokens` before joining graph results into decompiler-heavy queries. Use `func_addr`; exact `func_name` is also pushed down for `pseudocode` and `decomp_lvars`.

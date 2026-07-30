@@ -14,7 +14,7 @@ allowed-tools:
 
 Use this skill when the user asks to:
 - search strings
-- inspect bytes or hexdumps
+- inspect or pattern-search bytes and hexdumps
 - explore data items and typed globals
 - inspect memory blocks or relocations
 - trace data-oriented evidence in a binary
@@ -23,7 +23,7 @@ Route to:
 - `xrefs` when string or data references matter (use `string_refs` view)
 - `analysis` for higher-level suspiciousness or summarization
 - `annotations` if the next step is naming or typing the data
-- `debugger` for byte patches via `UPDATE memory_bytes`
+- `debugger` for byte patches via `UPDATE bytes`
 
 ## Performance Contract
 
@@ -31,7 +31,8 @@ Route to:
 |---|---|---|---|
 | `strings` | any | Indexed | Cheap |
 | `data_items` | any | Indexed | Cheap (sub-second for tens of thousands of rows) |
-| `memory_bytes` | range | **No (post-filter scan)** | Always tightly bound |
+| `bytes` | `addr = X` or range | **Yes (streamed window)** | Point/range predicates stream only the window; an unconstrained scan visits every mapped byte |
+| `byte_search` | required `pattern`; optional bounds / result cap | **Yes (lazy pages)** | 32 Ki candidate pages with overlap; SQL `LIMIT` and `max_results` stop future reads |
 | `memory_blocks`, `segments` | any | Indexed | Cheap, small cardinality |
 | `relocations` | any | Indexed | Cheap |
 
@@ -42,24 +43,39 @@ Composition views: `memory_layout`, `memory_hexdump`, `memory_byte_detail`, `mem
 Lightest useful surface — strings:
 
 ```sql
-SELECT printf('0x%X', address) AS addr, length, type, encoding, content
+SELECT printf('0x%X', addr) AS addr, length, type, encoding, content
 FROM strings
 WHERE content LIKE '%password%'
-ORDER BY address
+ORDER BY addr
 LIMIT 50;
 ```
 
 `type` and `encoding` come from Ghidra. Run `SELECT DISTINCT type, encoding FROM strings;` to enumerate what's present on this binary.
+
+Bounded FlexHex byte-pattern search:
+
+```sql
+SELECT printf('0x%X', addr) AS addr, matched_hex
+FROM byte_search
+WHERE pattern = '48 8B ?? 4?'
+  AND start_addr = 0x401000
+  AND end_addr = 0x402000
+ORDER BY addr
+LIMIT 20;
+```
+
+`end_addr` is exclusive. Search runs in bounded pages, includes the overlap needed
+for cross-page matches, and stops fetching pages once `LIMIT` or `max_results` is met.
 
 ## Common Patterns
 
 Typed globals (only data items that have a Ghidra-recognised type):
 
 ```sql
-SELECT printf('0x%X', address) AS addr, name, data_type, size
+SELECT printf('0x%X', addr) AS addr, name, data_type, size
 FROM data_items
 WHERE data_type IS NOT NULL AND data_type != ''
-ORDER BY address
+ORDER BY addr
 LIMIT 50;
 ```
 
@@ -79,35 +95,36 @@ Hexdump for a specific address:
 ```sql
 SELECT *
 FROM memory_hexdump
-WHERE address = 0x403000;
+WHERE addr = 0x403000;
 ```
 
 Memory blocks (per-segment metadata; perm flags as `is_read`, `is_write`, `is_exec`):
 
 ```sql
-SELECT printf('0x%X', start_ea) AS start,
-       printf('0x%X', end_ea) AS end,
-       name, block_class, size,
+SELECT printf('0x%X', start_addr) AS start,
+       printf('0x%X', end_addr) AS end,
+       name, class, size,
        is_read, is_write, is_exec
 FROM memory_blocks
-ORDER BY start_ea;
+ORDER BY start_addr;
 ```
 
 Relocations (note: table is named `relocations`, not `relocation_items`):
 
 ```sql
-SELECT printf('0x%X', address) AS at,
+SELECT printf('0x%X', addr) AS at,
        printf('0x%X', target_addr) AS target,
        reloc_type, width, symbol_name
 FROM relocations
-ORDER BY address;
+ORDER BY addr;
 ```
 
-Create a typed data item:
+Create a typed data item only after verifying that the target is an unused,
+writable data address (replace `<unused_data_addr>` with that address):
 
 ```sql
-INSERT INTO data_items (address, data_type)
-VALUES (0x403000, 'dword');
+INSERT INTO data_items (addr, data_type)
+VALUES (<unused_data_addr>, 'dword');
 ```
 
 ## String References
@@ -129,7 +146,7 @@ For "which strings are referenced most", use `string_hotspots`.
 Some PE binaries (packed, stripped, or unusually crafted) parse with **`imports` empty** but their IAT entries surface as `data_items` named `PTR_<API>_<address>`.
 
 ```sql
-SELECT printf('0x%X', address) AS addr, name
+SELECT printf('0x%X', addr) AS addr, name
 FROM data_items
 WHERE name LIKE 'PTR_%'
 ORDER BY name
@@ -140,7 +157,7 @@ If this fallback returns rows, route the agent to think of those as imports for 
 
 ## Critical Rules
 
-- Keep `memory_bytes` queries tightly bounded — it's a post-filter scan over the whole address space.
+- Keep `bytes` queries bounded by `addr` — constrained queries stream only the requested window; an unconstrained scan streams every mapped byte.
 - Prefer `strings`, `data_items`, `memory_hexdump`, `memory_blocks`, `relocations` over raw byte scans.
 - When a string matters semantically, hand off to `string_refs` (read it as a `data` query, then route to `xrefs` if you need callers).
 

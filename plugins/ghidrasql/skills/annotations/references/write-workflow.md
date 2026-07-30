@@ -6,17 +6,20 @@
 -- Read first: resolve exact write coordinates
 SELECT text FROM pseudocode WHERE func_addr = 0x4011F0;
 SELECT local_id, name, type FROM decomp_lvars WHERE func_addr = 0x4011F0;
+SELECT func_addr, local_id, name, type FROM decomp_lvars WHERE func_name = 'main';
 SELECT ordinal, param_name, param_type FROM function_params WHERE func_addr = 0x4011F0;
 ```
+
+Use name-scoped `decomp_lvars` reads only to discover candidates; every local write still needs the resolved `func_addr` and exact `local_id`.
 
 Batch the writes:
 
 ```sql
-UPDATE funcs SET name = 'parseConfig' WHERE address = 0x4011F0;
-UPDATE funcs SET signature = 'bool parseConfig(const char *path, Config *out)' WHERE address = 0x4011F0;
+UPDATE funcs SET name = 'parseConfig' WHERE addr = 0x4011F0;
+UPDATE funcs SET prototype = 'bool parseConfig(const char *path, Config *out)' WHERE addr = 0x4011F0;
 UPDATE function_params SET param_name = 'path' WHERE func_addr = 0x4011F0 AND ordinal = 0;
 SELECT rename_local(0x4011F0, 'arg2', 'configFile');
-INSERT INTO comments (address, comment, source) VALUES (0x4011F0, 'Parses config file.', 'plate');
+INSERT INTO comments (addr, comment, source) VALUES (0x4011F0, 'Parses config file.', 'plate');
 ```
 
 Verify and save:
@@ -32,12 +35,12 @@ Three view-shaped helpers for type application. All use INSTEAD OF INSERT trigge
 
 | View | Required columns | What it does |
 |---|---|---|
-| `apply_type_data` | `address`, `type_name` | `UPDATE data_items SET data_type = type_name WHERE address = ...` |
+| `apply_type_data` | `addr`, `type_name` | `UPDATE data_items SET data_type = type_name WHERE addr = ...` |
 | `apply_type_param` | `func_addr`, `ordinal`, `type_name` | `UPDATE function_params SET param_type = type_name WHERE func_addr = ... AND ordinal = ...` |
 | `apply_type_local` | `func_addr`, `local_id`, `type_name` | Calls `set_local_type(func_addr, local_id, type_name)` |
 
 ```sql
-INSERT INTO apply_type_data  (address, type_name)              VALUES (0x404000, 'IMAGE_DOS_HEADER');
+INSERT INTO apply_type_data  (addr, type_name)              VALUES (0x404000, 'IMAGE_DOS_HEADER');
 INSERT INTO apply_type_param (func_addr, ordinal, type_name)   VALUES (0x4011F0, 0, 'const char *');
 INSERT INTO apply_type_local (func_addr, local_id, type_name)  VALUES (0x4011F0, 'arg2', 'FILE *');
 ```
@@ -56,9 +59,9 @@ INSERT OR IGNORE INTO function_tags (name, comment) VALUES ('reviewed', 'manuall
 INSERT INTO function_tag_mappings (func_addr, tag_name) VALUES (0x4011F0, 'reviewed');
 
 -- 3. Find every reviewed function
-SELECT f.name, printf('0x%X', f.address) AS addr
+SELECT f.name, printf('0x%X', f.addr) AS addr
 FROM funcs f
-JOIN function_tag_mappings m ON m.func_addr = f.address
+JOIN function_tag_mappings m ON m.func_addr = f.addr
 WHERE m.tag_name = 'reviewed';
 
 -- 4. Delete a tag (cascades through every mapping)
@@ -75,20 +78,28 @@ Suggested tag-naming convention for cross-session progress tracking (used by the
 
 ## All Writable Tables Outside the Type System
 
-- `funcs` (UPDATE name, signature)
+- `funcs` (UPDATE name, prototype)
 - `names` (INSERT/UPDATE name/DELETE)
-- `comments` (INSERT/UPDATE/DELETE; columns: address, comment, repeatable, source)
-- `decomp_comments` (INSERT/UPDATE/DELETE; columns: func_addr, address, comment, source)
+- `comments` (INSERT/UPDATE/DELETE; columns: addr, comment, repeatable, source)
+- `decomp_comments` (INSERT/UPDATE/DELETE; columns: func_addr, addr, comment, source)
 - `data_items` (INSERT/UPDATE name+data_type/DELETE)
-- `bookmarks` (INSERT/UPDATE/DELETE; columns: address, type, category, comment)
+- `bookmarks` (INSERT/UPDATE/DELETE; columns: addr, type, category, comment)
 - `decomp_lvars` (UPDATE name, type)
 - `function_params` (UPDATE param_name, param_type)
-- `signatures` (UPDATE prototype only)
+- `signatures` (UPDATE name — function rows only — and prototype)
 - `breakpoints` (INSERT/UPDATE enabled+type+size+condition+group/DELETE)
 - `function_tags`, `function_tag_mappings`
-- `memory_bytes` (UPDATE value — single-byte patch; see the `debugger` skill)
+- `bytes` (UPDATE value — single-byte patch; see the `debugger` skill)
+- `segments`, `memory_blocks` (writable memory map — INSERT a region:
+  `start_addr`, `end_addr` [, `name`, `perm`]; UPDATE `start_addr` rebases/moves
+  the block; DELETE removes it. Both tables expose the same map. See the `data` skill.)
+- `perf_benchmarks` (INSERT/DELETE; key: `bench_id`; rows persisted in the program
+  database via `save_database()`, reverted by `discard_changes()`; INSERT requires a
+  non-empty `bench_id` and upserts by it — re-inserting the same `bench_id` replaces
+  the record; each DELETE by `bench_id` is one host-side RPC; `DELETE FROM
+  perf_benchmarks` with no WHERE removes every row (one RPC per row))
 
-Use exact row identifiers (`func_addr`, `local_id`, `ordinal`, `address`, `tag_name`) from a read query before mutating. Never guess them.
+Use exact row identifiers (`func_addr`, `local_id`, `ordinal`, `addr`, `tag_name`) from a read query before mutating. Never guess them.
 
 ## Session End
 

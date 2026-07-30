@@ -28,7 +28,7 @@ Route to:
 ## Mandatory Mutation Loop
 
 1. Read the current function or target rows.
-2. Resolve exact write coordinates (`func_addr`, `local_id`, `ordinal`, `address`).
+2. Resolve exact write coordinates (`func_addr`, `local_id`, `ordinal`, `addr`).
 3. Batch the writes.
 4. Re-read the affected surfaces.
 5. `SELECT save_database();` once at the end.
@@ -45,7 +45,7 @@ There is no SQL `shutdown(...)` function.
 
 | Table | UPDATE columns | INSERT | DELETE |
 |---|---|---|---|
-| `funcs` | `name`, `signature` | – | – |
+| `funcs` | `name`, `prototype` | – | – |
 | `names` | `name` | yes | yes |
 | `comments` | `comment`, `repeatable`, `source` | yes | yes |
 | `data_items` | `name`, `data_type` | yes | yes |
@@ -55,9 +55,15 @@ There is no SQL `shutdown(...)` function.
 | `function_params` | `param_name`, `param_type` | – | – |
 | `function_tags` | `comment` | yes | yes |
 | `function_tag_mappings` | – | yes | yes |
-| `signatures` | **`prototype` only** (not `name`) | – | – |
+| `signatures` | `name` (function rows only), `prototype` | – | – |
 | `breakpoints` | `enabled`, `type`, `size`, `condition`, `group` | yes | yes |
-| `memory_bytes` | `value` (single-byte patch) | – | – |
+| `bytes` | `value` (single-byte patch) | – | – |
+| `segments` | `start_addr` (rebase/move block) | yes | yes |
+| `memory_blocks` | `start_addr` (rebase/move block) | yes | yes |
+
+`segments`/`memory_blocks` are the writable memory map (#42): INSERT a region
+(`start_addr`, `end_addr` [, `name`, `perm`]), UPDATE `start_addr` to rebase/move
+it, DELETE to remove it. Both expose the same map — see the `data` skill.
 
 Type tables (`types`, `type_members`, `type_enums`, `type_enum_members`, `type_unions`, `type_aliases`) support INSERT and DELETE; UPDATE is mostly limited to `name` (full per-table matrix in the `types` skill).
 
@@ -70,8 +76,8 @@ Function rename and signature:
 ```sql
 UPDATE funcs
 SET name = 'parseConfig',
-    signature = 'bool parseConfig(const char *path, Config *out)'
-WHERE address = 0x4011F0;
+    prototype = 'bool parseConfig(const char *path, Config *out)'
+WHERE addr = 0x4011F0;
 ```
 
 Parameter rename or type:
@@ -101,7 +107,7 @@ WHERE func_addr = 0x4011F0 AND local_id = '<local_id>';
 Apply a type via the dedicated view (compositional — works even when the agent only knows the type name):
 
 ```sql
-INSERT INTO apply_type_data  (address, type_name)               VALUES (0x404000, 'IMAGE_DOS_HEADER');
+INSERT INTO apply_type_data  (addr, type_name)               VALUES (0x404000, 'IMAGE_DOS_HEADER');
 INSERT INTO apply_type_param (func_addr, ordinal, type_name)    VALUES (0x4011F0, 0, 'const char *');
 INSERT INTO apply_type_local (func_addr, local_id, type_name)   VALUES (0x4011F0, 'arg2', 'FILE *');
 ```
@@ -109,21 +115,21 @@ INSERT INTO apply_type_local (func_addr, local_id, type_name)   VALUES (0x4011F0
 Comment insertion (the `source` column controls the comment kind: `'plate'`, `'pre'`, `'post'`, `'eol'`, `'repeatable'`):
 
 ```sql
-INSERT INTO comments (address, comment, source)
+INSERT INTO comments (addr, comment, source)
 VALUES (0x4011F0, 'Reads and parses the configuration file.', 'plate');
 ```
 
 Decompiler-attached comments (anchored at decompiler tokens, not raw addresses):
 
 ```sql
-INSERT INTO decomp_comments (func_addr, address, comment, source)
+INSERT INTO decomp_comments (func_addr, addr, comment, source)
 VALUES (0x4011F0, 0x4012A0, 'fail path: invalid magic', 'pre');
 ```
 
 Bookmark (defaults to `type='Analysis'` if not specified):
 
 ```sql
-INSERT INTO bookmarks (address, type, category, comment)
+INSERT INTO bookmarks (addr, type, category, comment)
 VALUES (0x4011F0, 'Note', 'review', 'check overflow handling');
 ```
 
@@ -138,20 +144,16 @@ Tag deletion cascades through both tables: `DELETE FROM function_tags WHERE name
 
 ## Gotchas
 
-- **`signatures` is read-mostly.** Only `prototype` is writable. To rename the function itself, `UPDATE funcs SET name = ...`. To change the calling convention, write a full prototype string into either `funcs.signature` or `signatures.prototype`.
+- **`signatures` is read-mostly.** Only `name` and `prototype` are writable — `UPDATE signatures SET name = ...` renames the owning function (function rows only; rejected for other owners), equivalent to `UPDATE funcs SET name = ...`. To change the calling convention, write a full prototype string into either `funcs.prototype` or `signatures.prototype`.
 - **`__cdecl` in a prototype string can fail with a vague diagnostic.** If `set_function_signature at 0xN` errors without a parse detail, drop the calling-convention prefix and retry — the signature without `__cdecl` typically applies cleanly.
-- **Renaming an array local via `UPDATE decomp_lvars SET name = ...` may fail with "unable to resolve writable data type 'wchar_t[128]'".** The UPDATE path re-applies the current type during the rename, and Ghidra refuses arrays in some contexts. Fall back to:
-  ```sql
-  SELECT rename_local(0x4011F0, '<local_id>', 'configFile');
-  ```
-  which goes through a direct RPC and ignores the type.
+- **Renaming an array-typed local via `UPDATE decomp_lvars SET name = ...` works.** The writable-type resolver handles array declarators, so re-applying an array type (e.g. `wchar_t[128]`) while the rename commits no longer fails with "unable to resolve writable data type". `SELECT rename_local(0x4011F0, '<local_id>', 'configFile');` remains available as a direct, type-agnostic RPC alternative.
 - **Unsigned C type aliases (`uint8_t`/`uint16_t`/`uint32_t`/`unsigned`/`unsigned int`)** are mis-mapped in older builds of `parse_decls()`. Current builds resolve them correctly; if you hit a width mismatch, suspect an outdated build.
 - **Caches are freshness-token scoped on libghidra live sources.** One-shot reads can reuse materialised tables while the native token is unchanged. Writes through ghidrasql and external Ghidra/libghidra edits change Ghidra's modification number, while program switches change `program_id`, so the next query refreshes automatically. Inside a `-f` script or multi-statement REPL input, drop just the table you wrote to before reading it again when you need to force a rebuild:
   ```sql
   SELECT cache_invalidate('decomp_lvars');
   ```
   Cheaper than `refresh_database()` when only one surface is stale.
-- **Pointer-return signature parser is whitespace-sensitive.** Ghidra's CParser tokenises `<type> *fn(...)` as a name `*fn` rather than a return type. Use `<type>* fn(...)` form when authoring prototypes — `char* foo`, `void** bar`, `int* baz`. Same trap applies to multi-statement parameter lists. Verify the apply landed by re-reading `funcs.signature` or `function_params`.
+- **Pointer-return signature parser is whitespace-sensitive.** Ghidra's CParser tokenises `<type> *fn(...)` as a name `*fn` rather than a return type. Use `<type>* fn(...)` form when authoring prototypes — `char* foo`, `void** bar`, `int* baz`. Same trap applies to multi-statement parameter lists. Verify the apply landed by re-reading `funcs.prototype` or `function_params`.
 - **Type apply can over-propagate through reused decompiler temporaries.** Ghidra shares storage between source-level variables that happen to use the same register/stack slot. Applying a type via `apply_type_local` (or a direct UPDATE on `decomp_lvars`) at one site can change unrelated variables. Mitigation: keep the recovered type on prototypes/parameters, back the local out to a neutral type (`char *`, `int`) at the questionable site, and verify each step in `pseudocode` before continuing.
 
 ## Verification Pattern
@@ -159,13 +161,16 @@ Tag deletion cascades through both tables: `DELETE FROM function_tags WHERE name
 ```sql
 SELECT text FROM pseudocode WHERE func_addr = 0x4011F0;
 SELECT local_id, name, type FROM decomp_lvars WHERE func_addr = 0x4011F0;
+SELECT func_addr, local_id, name, type FROM decomp_lvars WHERE func_name = 'main';
 SELECT ordinal, param_name, param_type FROM function_params WHERE func_addr = 0x4011F0;
 SELECT save_database();
 ```
 
+Name-scoped `decomp_lvars` reads are useful for discovery, but writes should still use the resolved `func_addr` plus the exact `local_id` returned by the read.
+
 ## Failure and Recovery
 
-- **Mutation did not show up:** query the exact target table again, re-read `pseudocode`, verify you used the canonical `local_id` / `ordinal` / `address`. If you're inside a batched script and the row is correct in `decomp_lvars` but `pseudocode` looks stale, `SELECT cache_invalidate('pseudocode'); SELECT decompile(0xX);`.
+- **Mutation did not show up:** query the exact target table again, re-read `pseudocode`, verify you used the canonical `local_id` / `ordinal` / `addr`. If you're inside a batched script and the row is correct in `decomp_lvars` but `pseudocode` looks stale, `SELECT cache_invalidate('pseudocode'); SELECT text FROM pseudocode WHERE func_addr = 0xX;`.
 - **Multiple changes needed:** put them in one script and `save_database()` once at the end.
 - **Save reported success but the change is gone after reopen:** the save was silently dropped. Re-apply the mutation, run the save → shutdown → reconnect verification recipe again, and confirm the post-reopen value matches before continuing.
 

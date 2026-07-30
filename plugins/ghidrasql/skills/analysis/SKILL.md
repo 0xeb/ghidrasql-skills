@@ -30,7 +30,7 @@ Route to:
 Get a quick structural snapshot:
 
 ```sql
-SELECT * FROM db_info;
+SELECT * FROM binary;
 
 SELECT COUNT(*) AS funcs, SUM(size) AS total_bytes
 FROM funcs;
@@ -39,7 +39,7 @@ FROM funcs;
 Then use bounded, high-signal summaries:
 
 ```sql
-SELECT name, printf('0x%X', address) AS addr, size
+SELECT name, printf('0x%X', addr) AS addr, size
 FROM funcs
 ORDER BY size DESC
 LIMIT 20;
@@ -51,10 +51,10 @@ FROM function_metrics_scored
 ORDER BY hotness_score DESC
 LIMIT 20;
 
--- Or the rank-only projection:
-SELECT func_name, printf('0x%X', func_addr) AS addr, rank, score
+-- Or the ranked projection (hot_rank = DENSE_RANK over hotness_score):
+SELECT func_name, printf('0x%X', func_addr) AS addr, hot_rank, hotness_score
 FROM function_metrics_ranked
-ORDER BY rank
+ORDER BY hot_rank
 LIMIT 20;
 ```
 
@@ -94,6 +94,9 @@ ORDER BY src_func_name;
 - Prefer `callgraph_edges`, `callers`, `callees`, and `string_refs` over rebuilding those joins yourself.
 - Start broad with summary views, then narrow down to specific functions.
 - Once a function looks important, hand off to `decompiler` or `annotations`.
+- Imports of a freshly `--binary`-imported PE resolve by name by default, but external
+  system libraries are **not** loaded (fast imports). If an import shows as an ordinal
+  or a callee to a library function is unresolved, re-import with `--load-libraries`.
 
 ## Failure and Recovery
 

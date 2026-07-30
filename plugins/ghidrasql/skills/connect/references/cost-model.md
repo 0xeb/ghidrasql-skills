@@ -11,13 +11,15 @@ The numbers below are order-of-magnitude expectations, not benchmarks. Re-measur
 
 | Surface | Predicate | Pushdown? | Reality |
 |---|---|---|---|
-| `pseudocode`, `decomp_lvars`, `decomp_tokens`, `decomp_comments` | `WHERE func_addr = X` | **Yes** | Per-function lazy decompile RPC. Sub-second per function is typical. Without `func_addr`, decompiles every function — minutes for a non-trivial binary. |
+| `pseudocode`, `decomp_lvars` | `WHERE func_addr = X` or exact `WHERE func_name = 'name'` | **Yes** | Per-function lazy decompile RPC. Sub-second per function is typical. Without a scoped predicate, decompiles every function — minutes for a non-trivial binary. Name collisions can return multiple functions. |
+| `decomp_tokens`, `decomp_comments` | `WHERE func_addr = X` | **Yes** | Per-function lazy decompile RPC. Sub-second per function is typical. Without `func_addr`, decompiles every function — minutes for a non-trivial binary. |
 | `blocks`, `cfg_edges` | `WHERE func_addr = X` | **Yes** | Per-function CFG build. Cheap. |
-| `instructions` | `WHERE address BETWEEN A AND B` | **No (post-filter scan)** | Reads the full instruction set, then SQLite filters. There is no `func_addr` column — join `funcs.address`/`funcs.end_ea` if you need a function slice, but the cache build still happens. Expect seconds for whole-program scans. |
-| `xrefs` | `WHERE from_ea = X` or `to_ea = X` | **No (post-filter scan)** | Cached flat list, post-filter. Sub-second to build the cache for typical binaries. |
+| `instructions`, `instruction_operands` | exact `WHERE addr = X` / `WHERE func_addr = X` | **Yes** | Exact address and containing-function predicates use bounded source reads. An address range, an unscoped scan, or `instructions.mnemonic = 'm'` still reads the full corresponding surface before filtering. |
+| `xrefs` | `WHERE from_addr = X` or `to_addr = X` | **No (post-filter scan)** | Cached flat list, post-filter. Sub-second to build the cache for typical binaries. |
 | `xref_index` | `WHERE src_func_addr = X` or `dst_func_addr = X` | **No (post-filter scan)** | Same shape as `xrefs`, with function-attribution columns. |
-| `memory_bytes` | range | **No (post-filter scan)** | Full byte cache build. Always specify a tight range. |
-| `comments` | `address = X` or range | **No (post-filter scan)** | Has an address index declared but the filter handler still does a full cache scan. **Wide-range `getComments()` can hang the host** — prefer exact-address lookups. |
+| `bytes` | `addr = X` or range (`BETWEEN` / `>=` / `<=`) | **Yes (streamed window)** | Streaming windowed generator. Point and range predicates stream only the requested window — O(window) memory, no image materialisation. An unconstrained scan streams the whole image in O(page) memory: cheap on memory, but it still visits every mapped byte — keep `addr` constraints for speed. |
+| `byte_search` | required `pattern`, optional address bounds / `max_results` / SQL `LIMIT` | **Yes (lazy pages)** | Reads at most 32 Ki candidate starts per RPC plus pattern overlap. Address bounds narrow the scan; `max_results` and SQL `LIMIT` stop later pages. Large blocks are never read in one allocation. |
+| `comments` | `addr = X` or range | **No (post-filter scan)** | Has an address index declared but the filter handler still does a full cache scan. **Wide-range `getComments()` can hang the host** — prefer exact-address lookups. |
 
 ## Recommendation: prefer narrow entry-point views
 
@@ -54,7 +56,7 @@ SELECT length(text) FROM pseudocode WHERE func_addr = 0x401000;
 
 -- Five functions (still pushed, linear in count):
 SELECT COUNT(*) FROM pseudocode
-WHERE func_addr IN (SELECT address FROM funcs ORDER BY size DESC LIMIT 5);
+WHERE func_addr IN (SELECT addr FROM funcs ORDER BY size DESC LIMIT 5);
 -- typical: a few seconds
 
 -- Whole program (anti-pattern, do not run):

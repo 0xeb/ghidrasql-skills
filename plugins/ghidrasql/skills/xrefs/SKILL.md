@@ -27,7 +27,7 @@ Route to:
 
 | Surface | Predicate | Pushdown? | Notes |
 |---|---|---|---|
-| `xrefs` | `WHERE from_ea = X` or `to_ea = X` | **No (post-filter scan)** | Cached flat list; filter narrows result, not work |
+| `xrefs` | `WHERE from_addr = X` or `to_addr = X` | **No (post-filter scan)** | Cached flat list; filter narrows result, not work |
 | `xref_index` | `WHERE src_func_addr = X` or `dst_func_addr = X` | **No (post-filter scan)** | Same, with function-attribution columns. **`xref_index` is a TABLE, not a view.** |
 | `callgraph_edges` | any | View over `disasm_calls` | Pre-attributed; cheap when query already has `func_addr` |
 | `callers`, `callees` | `WHERE func_addr = X` | View | Pre-attributed; preferred for "who calls X" / "what does X call" |
@@ -51,7 +51,7 @@ Then narrow to the target function, import, or string.
 
 Callers of a function. The view exposes `caller_name` (the source's
 function name) and `caller_func_addr` (the source function's start
-address), keyed by `func_addr` (the callee):
+addr), keyed by `func_addr` (the callee):
 
 ```sql
 SELECT caller_name, printf('0x%X', caller_func_addr) AS addr
@@ -147,13 +147,13 @@ WITH neighborhood AS (
     FROM xref_index
     WHERE dst_func_addr = 0x401030
 )
-SELECT printf('0x%X', from_ea) AS from_ea,
-       printf('0x%X', to_ea) AS to_ea,
+SELECT printf('0x%X', from_addr) AS from_addr,
+       printf('0x%X', to_addr) AS to_addr,
        kind,
        printf('0x%X', src_func_addr) AS src_func_addr,
        printf('0x%X', dst_func_addr) AS dst_func_addr
 FROM neighborhood
-ORDER BY from_ea, to_ea;
+ORDER BY from_addr, to_addr;
 ```
 
 ## Critical Rules
@@ -163,5 +163,5 @@ ORDER BY from_ea, to_ea;
 - Keep recursive CTEs target-specific, bound depth, and track visited nodes in the path string.
 - Avoid correlated subqueries over `xrefs`/`xref_index`; aggregate once in a CTE and join back.
 - Avoid repeated range joins on `funcs`; use `callgraph_edges`, `callers`, `callees`, or `xref_index` first.
-- Decompiler-backed tables such as `pseudocode`, `decomp_lvars`, and `decomp_tokens` must be filtered by `func_addr` before joining graph results into them.
+- Decompiler-backed tables such as `pseudocode`, `decomp_lvars`, and `decomp_tokens` must be filtered before joining graph results into them. Use `func_addr`; exact `func_name` is also pushed down for `pseudocode` and `decomp_lvars`.
 - Use resolved function addresses from these views to hand off cleanly to `decompiler` or `annotations`.

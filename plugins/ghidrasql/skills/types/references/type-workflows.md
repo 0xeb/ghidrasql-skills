@@ -18,20 +18,20 @@ Returns the count of newly created types (0 if everything already existed) or `-
 
 ```sql
 UPDATE funcs
-SET signature = 'int processCommand(Command *cmd, Result *out)'
-WHERE address = 0x401200;
+SET prototype = 'int processCommand(Command *cmd, Result *out)'
+WHERE addr = 0x401200;
 ```
 
 ## Apply via the apply_type_* views (INSERT-only)
 
 | View | Required columns | Underlying write |
 |---|---|---|
-| `apply_type_data` | `address`, `type_name` | `UPDATE data_items SET data_type = type_name WHERE address = ...` |
+| `apply_type_data` | `addr`, `type_name` | `UPDATE data_items SET data_type = type_name WHERE addr = ...` |
 | `apply_type_param` | `func_addr`, `ordinal`, `type_name` | `UPDATE function_params SET param_type = type_name WHERE func_addr = ... AND ordinal = ...` |
 | `apply_type_local` | `func_addr`, `local_id`, `type_name` | Calls `set_local_type(func_addr, local_id, type_name)` |
 
 ```sql
-INSERT INTO apply_type_data  (address, type_name)             VALUES (0x404000, 'IMAGE_DOS_HEADER');
+INSERT INTO apply_type_data  (addr, type_name)             VALUES (0x404000, 'IMAGE_DOS_HEADER');
 INSERT INTO apply_type_param (func_addr, ordinal, type_name)  VALUES (0x401200, 0, 'Command *');
 INSERT INTO apply_type_local (func_addr, local_id, type_name) VALUES (0x401200, 'arg2', 'Result *');
 ```
@@ -110,9 +110,9 @@ ORDER BY value;
 
 ```sql
 -- Functions whose return type or any parameter matches a pattern
-SELECT f.name, printf('0x%X', f.address) AS addr, f.signature
+SELECT f.name, printf('0x%X', f.addr) AS addr, f.prototype
 FROM funcs f
-WHERE f.signature LIKE '%Session%'
+WHERE f.prototype LIKE '%Session%'
 ORDER BY f.name;
 
 -- Members with a specific type (e.g. find every struct with a Command pointer)

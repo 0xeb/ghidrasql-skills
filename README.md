@@ -1,17 +1,17 @@
 # ghidrasql-skills
 
-Claude Code and Codex skills for `ghidrasql`, a live SQL interface for Ghidra analysis and annotation workflows.
+Claude Code / Copilot CLI skills for `ghidrasql`, a live SQL interface for Ghidra analysis and annotation workflows.
 
 ## Prerequisites
 
 - A Ghidra project with the `LibGhidraHost` extension installed and running when you need live queries
 - `ghidrasql` available on your PATH or callable from a known location
 - Verify: `ghidrasql --help`
-- For multi-program projects, use `--list-project-programs` or the `project_programs` table, then select one active domain path with `--program` / `--initial-program`
+- For multi-program projects, use `--list-project-programs`, the `project_programs` table, or HTTP `GET /project/programs`, then select one active domain path with `--program` or HTTP `POST /project/open`
 
 ## Installation
 
-### Claude Code
+### Claude Code / Copilot CLI
 
 ```bash
 /plugin marketplace add 0xeb/ghidrasql-skills
@@ -19,25 +19,60 @@ Claude Code and Codex skills for `ghidrasql`, a live SQL interface for Ghidra an
 
 ### Codex
 
-The repository is also structured as a Codex plugin. The Codex plugin manifest lives at:
+Use the plugin packaging, not a flat copy into `~/.codex/skills`. The plugin path preserves the `ghidrasql` namespace so generic skill names like `xrefs`, `data`, and `types` do not collide with other skills.
 
-```text
-plugins/ghidrasql/.codex-plugin/plugin.json
+#### Home-local install
+
+1. Clone this repo anywhere temporary:
+
+```bash
+git clone https://github.com/0xeb/ghidrasql-skills
 ```
 
-The Codex marketplace entry lives at:
+2. Copy the plugin directory into your home plugins folder:
 
-```text
-.agents/plugins/marketplace.json
+```bash
+mkdir -p ~/plugins
+cp -R ghidrasql-skills/plugins/ghidrasql ~/plugins/
 ```
 
-When installed as a Codex plugin, skills are namespaced under `ghidrasql`, for example `ghidrasql:connect`, `ghidrasql:analysis`, and `ghidrasql:decompiler`.
+3. Create or update `~/.agents/plugins/marketplace.json` so it contains:
+
+```json
+{
+  "name": "ghidrasql-tools",
+  "interface": {
+    "displayName": "GhidraSQL Tools"
+  },
+  "plugins": [
+    {
+      "name": "ghidrasql",
+      "source": {
+        "source": "local",
+        "path": "./plugins/ghidrasql"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Engineering"
+    }
+  ]
+}
+```
+
+4. Restart Codex.
+
+The Codex plugin manifest lives at `plugins/ghidrasql/.codex-plugin/plugin.json`, and the skills live under `plugins/ghidrasql/skills/`.
+
+#### Repo-local install
+
+If you want to test directly from a checkout, keep the repo where it is and use the bundled marketplace file at `.agents/plugins/marketplace.json`. Codex should resolve `./plugins/ghidrasql` relative to the repo root.
 
 ## Compatibility
 
 - `SKILL.md` is the canonical contract for each skill.
-- `.claude-plugin/marketplace.json` keeps Claude Code marketplace compatibility.
-- `.agents/plugins/marketplace.json` and `plugins/ghidrasql/.codex-plugin/plugin.json` add Codex plugin compatibility.
+- `agents/openai.yaml` adds optional Codex app metadata and does not replace `SKILL.md`.
 
 ## Skills
 
@@ -49,7 +84,9 @@ When installed as a Codex plugin, skills are namespaced under `ghidrasql`, for e
 | `decompiler` | Pseudocode, locals, parameters, and decompiler-backed workflows | Decompiling functions, local-variable cleanup, read-after-write verification |
 | `disassembly` | Functions, instructions, blocks, CFG, and raw code structure | Instruction-level analysis, block queries, code-shape inspection |
 | `data` | Strings, memory bytes, typed data, and hexdumps | String hunting, data-item recovery, byte inspection |
+| `debugger` | Breakpoints, patch inventory, and debugger-state workflows | Inspecting or changing breakpoints and reviewing patched bytes |
 | `grep` | Name and pattern lookup across symbols and types | Finding functions, names, imports, exports, and type names |
+| `re-source` | Source reconstruction and structure-recovery workflows | Recovering structs, field layouts, and source-level intent |
 | `xrefs` | Callers, callees, call graph, and string-reference tracing | Dependency analysis, import usage, call-chain questions |
 | `types` | Type import, type exploration, and signature application | Structs, enums, typedefs, signatures, and declaration parsing |
 | `functions` | SQL function catalog and function-oriented usage patterns | Looking up `ghidrasql` helper functions and choosing the right one |
@@ -66,4 +103,4 @@ When installed as a Codex plugin, skills are namespaced under `ghidrasql`, for e
 
 ## License
 
-This project and all its contents — including skill definitions, reference documentation, and configuration files — are licensed under the [Mozilla Public License 2.0](LICENSE).
+This project and all its contents — including skill definitions, reference documentation, and configuration files — are licensed under the [Human-Origin Source License v1.0](LICENSE).

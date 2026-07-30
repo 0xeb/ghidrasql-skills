@@ -1,6 +1,6 @@
 {
   "name": "ghidrasql",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "GhidraSQL skills for live SQL analysis, decompilation, and annotation workflows.",
   "author": {
     "name": "Elias Bachaalany",
@@ -8,7 +8,7 @@
   },
   "homepage": "https://github.com/0xeb/ghidrasql-skills",
   "repository": "https://github.com/0xeb/ghidrasql-skills",
-  "license": "MPL-2.0",
+  "license": "LicenseRef-Human-Origin-Source-1.0",
   "keywords": [
     "ghidra",
     "reverse-engineering",

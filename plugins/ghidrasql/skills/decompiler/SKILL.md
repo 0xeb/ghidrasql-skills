@@ -17,6 +17,7 @@ Use this skill when the user asks for:
 - local variables / parameter inspection
 - decompiler-token analysis
 - ctree-style AST-pattern queries (calls inside loops, leaf functions, call chains)
+- low-level P-code / IR queries (`pcode_ops`, `pcode_varnodes`, `ir_ops`, `ir_operands`)
 - decompiler-backed cleanup
 - re-decompile after a mutation
 
@@ -25,27 +26,31 @@ Route to:
 - `types` for declaration import or type recovery
 - `xrefs` for caller / callee expansion from a decompiled target
 
-## func_addr Contract
+## Function Scope Contract
 
-**Decompiler-backed tables MUST be filtered by `func_addr`.**
+**Decompiler-backed tables MUST be function-scoped.** Use `func_addr` for decompiler-backed tables. `pseudocode` and `decomp_lvars` also support exact `func_name = ...` when you need name-based lookup.
 
 | Table | Predicate | Without it |
 |---|---|---|
-| `pseudocode` | `WHERE func_addr = X` | Decompiles every function in the program |
-| `decomp_lvars` | `WHERE func_addr = X` | Same — full-program decompile |
+| `pseudocode` | `WHERE func_addr = X` or exact `WHERE func_name = 'name'` | Decompiles every function in the program |
+| `decomp_lvars` | `WHERE func_addr = X` or exact `WHERE func_name = 'name'` | Same — full-program decompile |
 | `decomp_tokens` | `WHERE func_addr = X` | Same |
 | `decomp_comments` | `WHERE func_addr = X` | Same |
+| `pcode_ops`, `pcode_varnodes`, `ir_ops`, `ir_operands` | `WHERE func_addr = X` | Extracts P-code for every function |
 
 Per-function decompile typically takes ~500 ms. Without the filter, the cost scales with the function count — minutes per query for thousands of functions.
 
 The `ctree*` views also compose over per-function surfaces and are best filtered the same way.
+For genuine low-level IR, use `pcode_ops`/`pcode_varnodes` or their canonical
+`ir_ops`/`ir_operands` projections; discover the `high` and `raw` rungs through
+`ir_maturities`.
 
 ## Do This First
 
 Direct full-text:
 
 ```sql
-SELECT decompile(0x401000);
+SELECT text FROM pseudocode WHERE func_addr = 0x401000;
 ```
 
 Structured rows:
@@ -53,13 +58,14 @@ Structured rows:
 ```sql
 SELECT text FROM pseudocode WHERE func_addr = 0x401000;
 SELECT local_id, name, type, storage FROM decomp_lvars WHERE func_addr = 0x401000;
+SELECT func_addr, local_id, name, type, storage FROM decomp_lvars WHERE func_name = 'main';
 SELECT text, kind, var_name, var_type FROM decomp_tokens WHERE func_addr = 0x401000;
 SELECT ordinal, param_name, param_type FROM function_params WHERE func_addr = 0x401000;
 ```
 
 ## Cache and Refresh
 
-`decompile()` is **1-arg only — there is no force-flag**. With a libghidra live source, table materialisation can be reused across one-shot `/query` calls while the native freshness token is unchanged. Writes through ghidrasql and external Ghidra/libghidra edits change Ghidra's modification number, while program switches change `program_id`, so the next query invalidates before reading. Custom sources without freshness tracking still invalidate on every one-shot query.
+`pseudocode` is the full-function decompiler table. With a libghidra live source, table materialisation can be reused across one-shot `/query` calls while the native freshness token is unchanged. Writes through ghidrasql and external Ghidra/libghidra edits change Ghidra's modification number, while program switches change `program_id`, so the next query invalidates before reading. Custom sources without freshness tracking still invalidate on every one-shot query.
 
 The cache_invalidate dance mostly matters **inside a batched script** (`-f script.sql`, multi-statement REPL input) or when you want to force one surface to rebuild:
 
@@ -68,14 +74,14 @@ The cache_invalidate dance mostly matters **inside a batched script** (`-f scrip
 SELECT rename_local(0x401000, 'arg0', 'configHandle');
 SELECT cache_invalidate('pseudocode');   -- needed because the cache was built earlier in this batch
 SELECT cache_invalidate('decomp_lvars');
-SELECT decompile(0x401000);
+SELECT text FROM pseudocode WHERE func_addr = 0x401000;
 ```
 
 `cache_invalidate('<table>')` is cheaper than `refresh_database()` when only one surface is stale. Use `refresh_database()` when you want to force a full source refresh regardless of revision.
 
 ## Concurrency Caveat
 
-**Do not run two ghidrasql clients hitting decompiler tables on the same host in parallel.** Overlapping requests against `pseudocode`/`decomp_lvars`/`decomp_comments` can deadlock the host on a fair `ReentrantReadWriteLock`. Symptoms: queries stop returning, threads in `getComments` / `decompileFunction` are parked. Workaround: serialise decompiler-backed work, or kill the specific `java.exe` PID and restart if already stuck. **Never kill by image name** (`taskkill /IM java.exe`) — that destroys all JVMs on the machine, including other concurrent ghidrasql sessions.
+**Do not run two ghidrasql clients hitting decompiler tables on the same host in parallel.** Overlapping requests against `pseudocode`/`decomp_lvars`/`decomp_comments` can deadlock the host on a fair `ReentrantReadWriteLock`. Symptoms: queries stop returning, threads in `getComments` / `decompileFunction` are parked. Workaround: serialise decompiler-backed work, or kill `java.exe` and restart if already stuck.
 
 ## Common Patterns
 
@@ -91,6 +97,10 @@ Inspect locals (`local_id` is `arg0`, `arg1`, ..., `var_<N>`, `local_<N>` etc., 
 SELECT local_id, name, type, storage
 FROM decomp_lvars
 WHERE func_addr = 0x401000;
+
+SELECT func_addr, local_id, name, type, storage
+FROM decomp_lvars
+WHERE func_name = 'main';
 ```
 
 Inspect tokens (structured decompiler output with semantic info):
@@ -137,19 +147,19 @@ ghidrasql exposes 16 `ctree*` views. **They are not Ghidra's real PcodeAST.** Th
 | `ctree_v_calls_in_ifs` | ctree_v_calls JOIN if_nodes | "What gets called from a conditional branch?" |
 | `ctree_v_leaf_funcs` | funcs LEFT JOIN ctree_v_calls (no callees) | Bottom-up annotation entry points |
 | `ctree_v_call_chains` | RECURSIVE over ctree_v_calls | Reachability with cycle guard |
-| `ctree_v_returns` | funcs (synthetic return at end_ea) | Return-point markers |
+| `ctree_v_returns` | funcs (synthetic return at end_addr) | Return-point markers |
 | `ctree_lvars` | decomp_lvars with derived stable index | Stable per-function variable index for cross-references |
 
 Worked examples:
 
 ```sql
 -- Every call site inside a loop in this function
-SELECT printf('0x%X', ea) AS site, callee_name, loop_op, printf('0x%X', loop_id) AS loop_header
+SELECT printf('0x%X', addr) AS site, callee_name, loop_op, printf('0x%X', loop_id) AS loop_header
 FROM ctree_v_calls_in_loops
 WHERE func_addr = 0x401000;
 
 -- Leaf functions (good seed set for bottom-up annotation)
-SELECT printf('0x%X', address) AS addr, name
+SELECT printf('0x%X', addr) AS addr, name
 FROM ctree_v_leaf_funcs
 ORDER BY name
 LIMIT 50;
@@ -163,10 +173,10 @@ ORDER BY depth;
 
 ## Failure and Recovery
 
-- **Query is slow or appears stuck.** Confirm `WHERE func_addr = X` is present. Without it you triggered a full-program decompile.
+- **Query is slow or appears stuck.** Confirm a function-scoped predicate is present: `WHERE func_addr = X`, or exact `WHERE func_name = 'name'` for `pseudocode`/`decomp_lvars`. Without it you triggered a full-program decompile.
 - **Locals do not look writable.** Query `decomp_lvars` again and use the exact `local_id` from the result (don't synthesise `arg0`, query for it).
-- **Mutation happened but `pseudocode` still looks stale.** Check `program_revision()` and `cache_stats()`. Libghidra live sources refresh after Ghidra's native modification number or the program identity changes; inside a batch or when forcing a rebuild: `SELECT cache_invalidate('pseudocode'); SELECT decompile(0xX);` and re-read.
-- **Two parallel decompiler queries hung the host.** Kill the specific `java.exe` PID (not by image name — `taskkill /IM java.exe` would kill all JVMs including other concurrent sessions), delete `*.lock` / `*.lock~`, restart the host, run sequentially.
+- **Mutation happened but `pseudocode` still looks stale.** Check `program_revision()` and `cache_stats()`. Libghidra live sources refresh after Ghidra's native modification number or the program identity changes; inside a batch or when forcing a rebuild: `SELECT cache_invalidate('pseudocode');` then `SELECT text FROM pseudocode WHERE func_addr = 0xX;`.
+- **Two parallel decompiler queries hung the host.** Kill `java.exe`, delete `*.lock` / `*.lock~`, restart the host, run sequentially.
 
 ## Additional Resources
 

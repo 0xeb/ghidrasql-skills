@@ -33,7 +33,7 @@ Route to:
 | `type_enum_members` | `name`, `value`, `comment` | `type_id`, `name`, `value` | yes |
 | `type_unions` | `name` | `name` (size, declaration optional) | yes |
 | `type_aliases` | `name`, `target_type` | `name`, `target_type` | yes |
-| `signatures` | **`prototype` only** | – | – |
+| `signatures` | `name` (function rows only), `prototype` | – | – |
 | `function_params` | `param_name`, `param_type` | – | – |
 
 **Important:** UPDATE on `kind`, `size`, `declaration`, `width`, `is_signed`, `target_type.declaration`, etc. is **not implemented** — those columns are read-only post-INSERT. To change a struct's layout or kind, delete and re-create (or use `parse_decls()`).
@@ -87,12 +87,12 @@ Two helpers built on the same logic:
 
 ## Common Patterns
 
-Apply a function signature (writes through `funcs.signature`):
+Apply a function signature (writes through `funcs.prototype`):
 
 ```sql
 UPDATE funcs
-SET signature = 'int processCommand(Command *cmd, Result *out)'
-WHERE address = 0x401200;
+SET prototype = 'int processCommand(Command *cmd, Result *out)'
+WHERE addr = 0x401200;
 ```
 
 If `__cdecl` (or any explicit calling-convention prefix) causes a vague `set_function_signature` error, drop it and retry. Calling-convention parsing in Ghidra can reject otherwise-valid prototypes.
@@ -117,11 +117,15 @@ Add a member. **INSERT requires `parent_type_id` (not `parent_type_name`)** — 
 
 ```sql
 INSERT INTO type_members (parent_type_id, member_name, member_type, size)
-  SELECT type_id, 'last_seen', 'time_t', 4
+  SELECT type_id, 'last_seen', 'uint32_t', 4
   FROM types WHERE name = 'Session';
 ```
 
-For non-trivial layouts, use `parse_decls()` instead — it goes through Ghidra's CParser which handles offsets and alignment.
+`member_type` must name a type Ghidra can already resolve — a base type
+(`uint32_t`, `char`, …), a pointer/array of one, or a type you created earlier.
+A bare `typedef` name that isn't in the archive yet (e.g. `time_t` before any
+`<time.h>` parse) is rejected; `parse_decls()` a declaration for it first, or use
+a base type as above. For non-trivial layouts, use `parse_decls()` instead — it goes through Ghidra's CParser which handles offsets and alignment.
 
 Update a member's name, type, or comment (offset and size are read-only post-INSERT):
 
@@ -147,7 +151,7 @@ WHERE type_name = 'CmdType'
 ORDER BY value;
 ```
 
-Explore signatures (read-mostly — only `prototype` is writable):
+Explore signatures (read-mostly — only `name`, function rows only, and `prototype` are writable):
 
 ```sql
 SELECT name, prototype, return_type, calling_convention, is_variadic
@@ -161,7 +165,7 @@ Three views with INSTEAD OF INSERT triggers for compositional type application:
 
 ```sql
 -- Apply a global data type at an address
-INSERT INTO apply_type_data  (address, type_name)             VALUES (0x404000, 'IMAGE_DOS_HEADER');
+INSERT INTO apply_type_data  (addr, type_name)             VALUES (0x404000, 'IMAGE_DOS_HEADER');
 
 -- Apply a parameter type by ordinal
 INSERT INTO apply_type_param (func_addr, ordinal, type_name)  VALUES (0x401200, 0, 'Command *');
@@ -197,14 +201,14 @@ SELECT name, kind FROM types WHERE name IN ('Command', 'CmdType');
 
 - Use standard C declarations with `parse_decls()` — preprocessor directives are not supported.
 - Import declarations **before** applying signatures or member types that depend on them.
-- Re-read `pseudocode` after type changes that affect decompilation. In one-shot mode, the next query already sees the updated decompilation; inside a batched script, drop the cache first: `SELECT cache_invalidate('pseudocode'); SELECT decompile(0xX);`.
-- **`signatures` writes only `prototype`** — to rename a function, write `funcs.name`. Don't expect `UPDATE signatures SET name = ...` to work.
+- Re-read `pseudocode` after type changes that affect decompilation. In one-shot mode, the next query already sees the updated decompilation; inside a batched script, drop the cache first: `SELECT cache_invalidate('pseudocode'); SELECT text FROM pseudocode WHERE func_addr = 0xX;`.
+- **`signatures` writes only `name` and `prototype`** — `UPDATE signatures SET name = ...` works for function rows only (it renames the owning function, same as writing `funcs.name`); other columns (`calling_convention`, `return_type`, ...) are read-only.
 
 ## Failure and Recovery
 
 - **`parse_decls()` returned 0 but the type didn't appear.** Either the declaration was already imported, or the parser silently rejected it. Re-read `types`; if absent, simplify the declaration (drop forward declarations, qualifiers) and retry.
 - **`apply_type_param` INSERT raises 'apply_type_param requires func_addr, ordinal, and type_name'.** All three must be non-NULL; `type_name` must be non-empty.
-- **`UPDATE decomp_lvars SET type = 'wchar_t[128]'` fails.** Use the `apply_type_local` view or `set_local_type()` SQL function — the direct UPDATE path does not always re-parse array types.
+- **Array local types apply directly: `UPDATE decomp_lvars SET type = 'wchar_t[128]'` works.** The writable-type resolver handles array (`T[N]`, multi-dimensional `T[N][M]`), pointer, and array-of-pointer (`void *[4]`) declarators. The `apply_type_local` view / `set_local_type()` SQL function remain available for scripted, all-or-nothing application.
 - **Pointer-return signature update fails with `Can't parse name: *fn`.** Ghidra's CParser tokenises `<type> *fn(...)` as a name `*fn` instead of a return-type pointer. Workaround: write the asterisk on the type, not the name — `char* fn(...)`, `void** fn(...)`. Same trap on parameter lists; prefer `T* name` over `T *name` when authoring prototypes.
 - **Applied type over-propagates to other locals.** The decompiler reuses register/stack slots across source-level variables, so applying a type at one site can affect unrelated ones rendered with the same storage. Keep recovered structs on prototypes/parameters; for individual locals, back out to a neutral type (`char *`, `int`) and verify each apply in `pseudocode`.
 
