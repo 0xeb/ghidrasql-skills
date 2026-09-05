@@ -40,9 +40,7 @@ INSERT INTO apply_type_local (func_addr, local_id, type_name) VALUES (0x401200, 
 
 ```sql
 -- Pseudocode reflects the new signature.
--- In one-shot mode, the next query already sees fresh data.
--- In a batched script, drop the cache first:
---   SELECT cache_invalidate('pseudocode');
+-- The next SQL statement reads/decompiles fresh, including inside a batch.
 SELECT text FROM pseudocode WHERE func_addr = 0x401200;
 
 -- Parameters carry the new types

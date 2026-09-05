@@ -40,6 +40,7 @@ curl -X POST http://127.0.0.1:18080/query --data "..."
 | GET | `/` | Welcome + brief help |
 | GET | `/help` | Endpoint documentation |
 | POST | `/query` | Execute SQL (body = raw SQL **or** JSON `{sql, continue_on_error, include_sql}`, response = JSON; multi-statement supported) |
+| POST | `/cancel` | Cooperatively cancel the in-flight SQL query and its active LibGhidraHost RPC |
 | GET | `/status` | Server status + program metadata |
 | GET | `/health` | Liveness probe — process is up. Always `{"status":"ok"}`; does **not** probe the query worker |
 | GET | `/health/deep` | Readiness probe — reflects query-worker state. Returns `healthy: true|false`, `active_queries`, `oldest_query_age_ms`, `threshold_ms`. HTTP 503 when unhealthy |
@@ -55,6 +56,21 @@ curl -X POST http://127.0.0.1:18080/query --data "..."
 `/health` and `/health/deep` serve different roles. `/health` is the dumb liveness probe (load-balancer friendly, always 200). `/health/deep` is the readiness probe — it observes the in-flight `/query` worker and flips `healthy: false` (HTTP 503) when the oldest active query has been running longer than `deep_health_threshold_ms` (default 5000 ms). Use `/health` for "is the process alive?" and `/health/deep` for "is it ready to take work?".
 
 `/query` accepts one or more SQL statements in the body. The response always wraps per-statement results in a `results` array — single-statement bodies use the same shape with `statement_count: 1`.
+
+Cancel a query that is taking unexpectedly long:
+
+```bash
+curl -X POST -d '' http://127.0.0.1:8081/cancel
+```
+
+The explicit `-d ''` sends `Content-Length: 0`; do not omit it for an empty
+POST. Cancellation advances the SQL engine's cooperative interrupt flag and,
+for a paired live libghidra source, sends a separate control request to the
+Java host so a currently blocked listing RPC can unwind. The cancelled
+`/query` returns a JSON failure envelope whose error includes `cancelled`, and
+the server remains usable. HTTP 502 from `/cancel` means local interruption was
+requested but downstream propagation failed, usually because the host and
+client builds are mismatched.
 
 Success:
 
@@ -252,15 +268,18 @@ ghidrasql --ghidra "$GHIDRA_INSTALL_DIR" \
 ## Shutdown
 
 ```bash
-curl -X POST http://127.0.0.1:8081/shutdown
+curl -X POST -d '' http://127.0.0.1:8081/shutdown
 ```
 
 The HTTP listener stops within ~150 ms. **What happens to the Java host depends on which mode launched ghidrasql:**
 
 - **Managed mode (`--ghidra ...`)** — after the SQL server stops, the upstream headless host is closed using the launch-time policy (`--shutdown save|discard|none`, default `save`). For large pending state this can take many seconds. Wait for both `java.exe` and `ghidrasql.exe` to disappear before reusing the project directory.
-- **Proxy mode (`--url ...`)** — only the SQL proxy stops. The upstream LibGhidraHost is **untouched**. To stop it, hit its own RPC or kill the Java process if you started it.
+- **Proxy mode (`--url ...`)** — only the SQL proxy stops. The upstream LibGhidraHost is **untouched**. Stop it through its own shutdown RPC so its save policy runs. A force-kill bypasses save-on-shutdown.
 
-There is **no SQL `shutdown(...)` function**. Set the exit policy at launch via `--shutdown` and trigger the actual stop with the HTTP endpoint above (or by exiting the REPL after `SELECT save_database()`).
+There is **no SQL `shutdown(...)` function**. Set the exit policy at launch via
+`--shutdown` and trigger the actual stop with the HTTP endpoint above. Normal
+managed shutdown saves once by default; `save_database()` is an optional
+periodic checkpoint, not a per-mutation flush.
 
 If you must restart after a crash or force-kill, delete leftover `*.lock` / `*.lock~` in the project dir before re-launching.
 

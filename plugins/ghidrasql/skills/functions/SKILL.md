@@ -27,7 +27,7 @@ Route to:
 
 ghidrasql registers **21 distinct names, 22 entries** (`search_snippet` registers at arity 2 *and* 3). 18 are general-purpose helpers; 3 are cache-control helpers.
 
-There is **no** `shutdown(...)` function — set the exit policy at launch via `--shutdown` and trigger the stop with `POST /shutdown`. There is **no** `decompile` SQL helper; use `SELECT text FROM pseudocode WHERE func_addr = ...` and `cache_invalidate('pseudocode')` or `refresh_database()` to drop stale state.
+There is **no** `shutdown(...)` function — set the exit policy at launch via `--shutdown` and trigger the stop with `POST /shutdown`. There is deliberately no redundant `decompile(...)` SQL helper: an exact-address lookup on `pseudocode` is the pushdown operation. Use `SELECT text FROM pseudocode WHERE func_addr = ... AND completed = 1 AND is_fallback = 0`; use `refresh_database()` only when the underlying source needs an explicit reload.
 
 ### Decompiler
 
@@ -76,19 +76,19 @@ SELECT rebuild_strings();                                    -- refresh string t
 ### Persistence and lifecycle
 
 ```sql
-SELECT save_database();                                      -- commit pending mutations
+SELECT save_database();                                      -- optional explicit checkpoint
 SELECT discard_changes();                                    -- roll back pending mutations
-SELECT refresh_database();                                   -- invalidate caches, reload
+SELECT refresh_database();                                   -- explicitly reload the source
 ```
 
-### Cache helpers
+### Compatibility cache helpers
 
-Materialisation is freshness-token scoped for libghidra live sources: repeated `/query` calls can reuse table rows while `program_id`, Ghidra's modification number, program path, and available file metadata are unchanged. External Ghidra UI/API edits or active-program switches refresh on the next query. Cache helpers matter mainly inside a batched script (`-f`, multi-statement REPL input) or when forcing a surface to rebuild:
+Table materialisation is query scoped and cannot survive a statement. These names remain for compatibility and diagnostics; they are not needed for freshness:
 
 ```sql
-SELECT cache_stats();                                        -- JSON: invalidations_total, revision, cacheable tables
-SELECT cache_invalidate('pseudocode');                       -- drop one table's cache; useful inside a batch after a write
-SELECT cache_invalidate_all();                               -- drop every cached table
+SELECT cache_stats();                                        -- compatibility/introspection JSON
+SELECT cache_invalidate('pseudocode');                       -- compatibility no-op for query-scoped tables
+SELECT cache_invalidate_all();                               -- compatibility no-op for query-scoped tables
 ```
 
 ## When to Prefer Functions Over Direct Table Writes
@@ -97,13 +97,17 @@ SELECT cache_invalidate_all();                               -- drop every cache
   call is clearer than `UPDATE decomp_lvars`.
 - Use `parse_decls()` for any C declaration import — it goes through
   Ghidra's CParser and avoids per-row INSERTs.
-- Use `save_database()` explicitly after a mutation batch.
+- Use `save_database()` when a periodic checkpoint is useful; it is callable at
+  any point in interactive or headless operation. Do not flush after every
+  mutation. Normal managed shutdown saves once by default.
 
 ## Critical Rules
 
 - Function helpers do not replace the need to verify affected rows or
   pseudocode after mutation.
-- Saving is explicit. Nothing auto-commits.
+- Normal managed shutdown persists the live project by default. Discard, none,
+  and read-only are explicit opt-outs. GhidraSQL never invokes a checkpoint from
+  a mutation path; `save_database()` is operator-requested only.
 - Function-scope discipline still applies to decompiler-backed tables
   (`pseudocode`, `decomp_lvars`, `decomp_tokens`) even when you went
   through a helper function. Use `func_addr`; exact `func_name` is also

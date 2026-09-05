@@ -31,14 +31,19 @@ Route to:
 2. Resolve exact write coordinates (`func_addr`, `local_id`, `ordinal`, `addr`).
 3. Batch the writes.
 4. Re-read the affected surfaces.
-5. `SELECT save_database();` once at the end.
+5. Optionally request `SELECT save_database();` as a periodic checkpoint.
+   GhidraSQL does not checkpoint automatically after writes; normal managed
+   shutdown saves once by default.
 6. To end the session: `curl -X POST http://127.0.0.1:8081/shutdown` (managed mode applies the launch-time `--shutdown save` policy; proxy mode leaves the upstream host running).
 
 There is no SQL `shutdown(...)` function.
 
-## Two save-time gotchas to know about
+## Two durability/concurrency gotchas to know about
 
-1. **Verify saves explicitly.** `save_database()` returning `1` is not always proof the change persisted — in some configurations the save is silently dropped on reopen. For critical edits, save → shut the host down → reconnect with `--readonly --no-analyze` → re-query the affected rows and compare against the post-write values. See the connect skill's mutation-loop section for the full recipe.
+1. **Treat reversion as a bug.** For critical edits, shut down cleanly, reopen
+   normally with `--no-analyze`, and re-query the affected rows. If a successful
+   mutation or checkpoint reverted, preserve the project/logs and stop writing
+   until the persistence path is fixed; do not silently re-apply as routine.
 2. **GUI host stalls under concurrent decompiler reads.** Two ghidrasql clients simultaneously hitting `pseudocode`/`decomp_lvars`/`decomp_comments` on the same host can deadlock on a fair `ReentrantReadWriteLock`. Serialise decompiler-backed work — do not run two parallel annotation pipelines against one host.
 
 ## Writable Surface (verified per-table)
@@ -148,11 +153,7 @@ Tag deletion cascades through both tables: `DELETE FROM function_tags WHERE name
 - **`__cdecl` in a prototype string can fail with a vague diagnostic.** If `set_function_signature at 0xN` errors without a parse detail, drop the calling-convention prefix and retry — the signature without `__cdecl` typically applies cleanly.
 - **Renaming an array-typed local via `UPDATE decomp_lvars SET name = ...` works.** The writable-type resolver handles array declarators, so re-applying an array type (e.g. `wchar_t[128]`) while the rename commits no longer fails with "unable to resolve writable data type". `SELECT rename_local(0x4011F0, '<local_id>', 'configFile');` remains available as a direct, type-agnostic RPC alternative.
 - **Unsigned C type aliases (`uint8_t`/`uint16_t`/`uint32_t`/`unsigned`/`unsigned int`)** are mis-mapped in older builds of `parse_decls()`. Current builds resolve them correctly; if you hit a width mismatch, suspect an outdated build.
-- **Caches are freshness-token scoped on libghidra live sources.** One-shot reads can reuse materialised tables while the native token is unchanged. Writes through ghidrasql and external Ghidra/libghidra edits change Ghidra's modification number, while program switches change `program_id`, so the next query refreshes automatically. Inside a `-f` script or multi-statement REPL input, drop just the table you wrote to before reading it again when you need to force a rebuild:
-  ```sql
-  SELECT cache_invalidate('decomp_lvars');
-  ```
-  Cheaper than `refresh_database()` when only one surface is stale.
+- **Materialisation is query scoped.** A following SQL statement always reads the live source again, including inside `-f` scripts and multi-statement REPL input. No cache invalidation step is required after a write.
 - **Pointer-return signature parser is whitespace-sensitive.** Ghidra's CParser tokenises `<type> *fn(...)` as a name `*fn` rather than a return type. Use `<type>* fn(...)` form when authoring prototypes — `char* foo`, `void** bar`, `int* baz`. Same trap applies to multi-statement parameter lists. Verify the apply landed by re-reading `funcs.prototype` or `function_params`.
 - **Type apply can over-propagate through reused decompiler temporaries.** Ghidra shares storage between source-level variables that happen to use the same register/stack slot. Applying a type via `apply_type_local` (or a direct UPDATE on `decomp_lvars`) at one site can change unrelated variables. Mitigation: keep the recovered type on prototypes/parameters, back the local out to a neutral type (`char *`, `int`) at the questionable site, and verify each step in `pseudocode` before continuing.
 
@@ -163,16 +164,20 @@ SELECT text FROM pseudocode WHERE func_addr = 0x4011F0;
 SELECT local_id, name, type FROM decomp_lvars WHERE func_addr = 0x4011F0;
 SELECT func_addr, local_id, name, type FROM decomp_lvars WHERE func_name = 'main';
 SELECT ordinal, param_name, param_type FROM function_params WHERE func_addr = 0x4011F0;
-SELECT save_database();
+SELECT save_database();  -- optional explicit checkpoint
 ```
 
 Name-scoped `decomp_lvars` reads are useful for discovery, but writes should still use the resolved `func_addr` plus the exact `local_id` returned by the read.
 
 ## Failure and Recovery
 
-- **Mutation did not show up:** query the exact target table again, re-read `pseudocode`, verify you used the canonical `local_id` / `ordinal` / `addr`. If you're inside a batched script and the row is correct in `decomp_lvars` but `pseudocode` looks stale, `SELECT cache_invalidate('pseudocode'); SELECT text FROM pseudocode WHERE func_addr = 0xX;`.
-- **Multiple changes needed:** put them in one script and `save_database()` once at the end.
-- **Save reported success but the change is gone after reopen:** the save was silently dropped. Re-apply the mutation, run the save → shutdown → reconnect verification recipe again, and confirm the post-reopen value matches before continuing.
+- **Mutation did not show up:** query the exact target table again, re-read `pseudocode`, and verify you used the canonical `local_id` / `ordinal` / `addr`. Because rows never persist past a statement, continued stale output points to the underlying source/decompiler or an unapplied mutation—not a SQL cache.
+- **Multiple changes needed:** put them in one script and verify each affected
+  target. Let normal managed shutdown save once, with periodic checkpoints only
+  where the campaign warrants them.
+- **Successful write is gone after reopen:** treat it as a persistence defect.
+  Preserve the project and host logs, capture exact component revisions, and
+  fix/retest the save path before making more edits.
 
 ## Additional Resources
 

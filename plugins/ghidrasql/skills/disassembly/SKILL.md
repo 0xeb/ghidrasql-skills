@@ -31,7 +31,7 @@ Route to:
 | `funcs` | any | Indexed by `addr` | Cheap |
 | `blocks` | `WHERE func_addr = X` | **Yes** | Per-function CFG build |
 | `cfg_edges` | `WHERE func_addr = X` | **Yes** | Per-function CFG build |
-| `instructions` | exact `WHERE addr = X` **or** `WHERE func_addr = X` | **Yes** | Exact address and containing-function predicates issue bounded source reads. An address range or mnemonic predicate still scans the full instruction surface. |
+| `instructions` | exact `WHERE addr = X`, bounded `addr` range, **or** `WHERE func_addr = X` | **Yes** | Address points/ranges and containing-function predicates issue bounded source reads. A mnemonic-only predicate still scans the full instruction surface. |
 | `instruction_operands` | exact `WHERE addr = X` **or** `WHERE func_addr = X` | **Yes** | One-instruction or one-function bounded source read. |
 | `loops`, `switch_tables`, `dominators`, `post_dominators`, `tail_calls`, `function_chunks` | `WHERE func_addr = X` | Per-table | Most are per-function — verify via `PRAGMA table_xinfo` |
 
@@ -66,7 +66,7 @@ WHERE func_addr = 0x401000
 ORDER BY addr;
 ```
 
-Instruction spot-check by tight range (post-filter scan — keep the range narrow):
+Instruction spot-check by tight range (source-pushed):
 
 ```sql
 SELECT printf('0x%X', addr) AS addr, mnemonic, operands
@@ -97,7 +97,7 @@ ORDER BY operand_index;
 
 ## Critical Rules
 
-- `instructions` exposes an indexed **`func_addr`** column (containing-function start) — scope a function's instructions with `WHERE func_addr = X` or use exact `addr = X`; both push down. A range is useful for result filtering but still reads the full instruction surface.
+- `instructions` exposes an indexed **`func_addr`** column (containing-function start) — scope a function's instructions with `WHERE func_addr = X`, exact `addr = X`, or a bounded address range; all three push down. A mnemonic-only predicate remains a full scan.
 - `blocks` and `cfg_edges` also take `func_addr` and push it down — use them for control-flow questions.
 - For "what does this function call?" prefer `disasm_calls` over scanning `instructions` for `CALL` opcodes — `disasm_calls` resolves callee names from `funcs`/`names`.
 - Hand off to `decompiler` once instruction-level evidence is enough.
@@ -187,6 +187,6 @@ ORDER BY start_addr;
 
 ## Failure and Recovery
 
-- **Query takes very long.** You probably scanned `instructions` with only a range or mnemonic predicate. Switch to `WHERE func_addr = X`, exact `addr = X`, `disasm_blocks`, or `disasm_calls`.
+- **Query takes very long.** You probably scanned `instructions` with only a mnemonic predicate or no address scope. Switch to `WHERE func_addr = X`, exact/bounded `addr`, `disasm_blocks`, or `disasm_calls`. If the HTTP query is already running, send `curl -X POST -d '' http://127.0.0.1:<sql-port>/cancel`.
 - **`edge_type` value is unfamiliar.** It comes verbatim from libghidra's `RefType` taxonomy (`CONDITIONAL_JUMP`, `FALL_THROUGH`, `CALL`, `UNCONDITIONAL_JUMP`, `COMPUTED_JUMP`, `INDIRECTION`, etc.). Run `SELECT DISTINCT edge_type FROM cfg_edges WHERE func_addr = X` to enumerate what's present.
 - **`switch_tables` is empty.** Either the function has no switch, or the decompiler didn't recover one. Cross-check via `decomp_tokens` for `case` keywords.

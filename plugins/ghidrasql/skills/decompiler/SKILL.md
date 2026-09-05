@@ -45,6 +45,40 @@ For genuine low-level IR, use `pcode_ops`/`pcode_varnodes` or their canonical
 `ir_ops`/`ir_operands` projections; discover the `high` and `raw` rungs through
 `ir_maturities`.
 
+## Exact Decompile Contract
+
+An address-scoped `pseudocode` row is GhidraSQL's exact-decompile surface. It
+maps to one libghidra `GetDecompilation(address, timeout_ms)` call, backed by the
+host extension's `DecompilerService/DecompileFunction` RPC. On success, `text`
+is the unchanged Ghidra `DecompiledFunction.getC()` string; GhidraSQL does not
+insert agent anchors or annotations into it. `func_addr` means the canonical
+function entry point; an interior address does not satisfy the equality filter.
+
+Require the native success flags when "exact" means that fallback text is not
+acceptable:
+
+```sql
+SELECT func_addr, func_name, prototype, text
+FROM pseudocode
+WHERE func_addr = 0x401000
+  AND completed = 1
+  AND is_fallback = 0;
+```
+
+The status columns are `completed`, `is_fallback`, `error_message`, and the
+compatibility summary `is_stale` (`1` for incomplete or fallback results). When
+Ghidra cannot decompile a function, libghidra may return a synthetic diagnostic
+comment in `text`; it is always identified by `is_fallback = 1`.
+
+Use `decomp_tokens` and `decomp_lvars` for the structured/extended parts of the
+same native decompilation. Use `decompiler_listing` only when its enriched token,
+local, and metric columns are actually needed; `pseudocode` is the direct exact-C
+surface.
+
+There is deliberately no separate `ex` or "extended exact" table: keeping the
+unchanged C text in `pseudocode.text` and exposing tokens/locals in adjacent
+tables prevents agent-oriented structure from contaminating the exact artifact.
+
 ## Do This First
 
 Direct full-text:
@@ -63,21 +97,17 @@ SELECT text, kind, var_name, var_type FROM decomp_tokens WHERE func_addr = 0x401
 SELECT ordinal, param_name, param_type FROM function_params WHERE func_addr = 0x401000;
 ```
 
-## Cache and Refresh
+## Query Scope and Refresh
 
-`pseudocode` is the full-function decompiler table. With a libghidra live source, table materialisation can be reused across one-shot `/query` calls while the native freshness token is unchanged. Writes through ghidrasql and external Ghidra/libghidra edits change Ghidra's modification number, while program switches change `program_id`, so the next query invalidates before reading. Custom sources without freshness tracking still invalidate on every one-shot query.
-
-The cache_invalidate dance mostly matters **inside a batched script** (`-f script.sql`, multi-statement REPL input) or when you want to force one surface to rebuild:
+`pseudocode` is the full-function decompiler table. Its materialised rows exist only for the current SQL statement and are discarded when that statement closes. This is also true inside `-f` scripts and multi-statement REPL input: each following statement re-reads/decompiles from the live source.
 
 ```sql
 -- inside a -f script:
 SELECT rename_local(0x401000, 'arg0', 'configHandle');
-SELECT cache_invalidate('pseudocode');   -- needed because the cache was built earlier in this batch
-SELECT cache_invalidate('decomp_lvars');
 SELECT text FROM pseudocode WHERE func_addr = 0x401000;
 ```
 
-`cache_invalidate('<table>')` is cheaper than `refresh_database()` when only one surface is stale. Use `refresh_database()` when you want to force a full source refresh regardless of revision.
+No cache invalidation step is required. Use `refresh_database()` only when the underlying source itself needs an explicit reload.
 
 ## Concurrency Caveat
 
@@ -174,8 +204,10 @@ ORDER BY depth;
 ## Failure and Recovery
 
 - **Query is slow or appears stuck.** Confirm a function-scoped predicate is present: `WHERE func_addr = X`, or exact `WHERE func_name = 'name'` for `pseudocode`/`decomp_lvars`. Without it you triggered a full-program decompile.
+- **A mistaken full-program query is already running over HTTP.** Send `curl -X POST -d '' http://127.0.0.1:<sql-port>/cancel`. The empty body must be explicitly framed. The cancelled query returns a failure envelope and the server remains reusable.
+- **`text` contains a diagnostic comment instead of C.** Inspect `completed`, `is_fallback`, and `error_message`. Exact work must require `completed = 1 AND is_fallback = 0`; do not treat fallback text as a successful decompilation.
 - **Locals do not look writable.** Query `decomp_lvars` again and use the exact `local_id` from the result (don't synthesise `arg0`, query for it).
-- **Mutation happened but `pseudocode` still looks stale.** Check `program_revision()` and `cache_stats()`. Libghidra live sources refresh after Ghidra's native modification number or the program identity changes; inside a batch or when forcing a rebuild: `SELECT cache_invalidate('pseudocode');` then `SELECT text FROM pseudocode WHERE func_addr = 0xX;`.
+- **Mutation happened but `pseudocode` still looks stale.** Re-query the exact function and check `program_revision()`. SQL rows are statement-lived, so continued stale output points to the underlying source/decompiler or an unapplied mutation. Use `refresh_database()` only to request an explicit source reload.
 - **Two parallel decompiler queries hung the host.** Kill `java.exe`, delete `*.lock` / `*.lock~`, restart the host, run sequentially.
 
 ## Additional Resources

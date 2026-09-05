@@ -110,8 +110,10 @@ UPDATE bytes SET value = 0x90 WHERE addr = 0x401235;
 UPDATE bytes SET value = 0x90 WHERE addr = 0x401236;
 UPDATE bytes SET value = 0x90 WHERE addr = 0x401237;
 UPDATE bytes SET value = 0x90 WHERE addr = 0x401238;
-SELECT save_database();
 ```
+
+If an intermediate durable checkpoint is deliberately wanted, issue
+`SELECT save_database();` separately. It is not part of the patch operation.
 
 There is no separate `WriteBytes` / `PatchBytes` SQL surface — `bytes.value` is the path.
 
@@ -140,10 +142,12 @@ VALUES (0x401234, 'Note', 'patch', 'NOPed magic check at the entry to authValida
 ## Performance and Safety
 
 - `bytes` is a **streaming windowed generator**. Keep the guard `WHERE addr = X` (or a tight range) on every UPDATE so only the requested window is streamed; an unconstrained scan still visits every mapped byte.
-- Patches are persisted only when you call `SELECT save_database();` (or run with `--shutdown save`, the default in managed mode).
+- Patches update the live project. Normal managed shutdown saves them once by
+  default; `SELECT save_database();` is an optional periodic checkpoint. Do not
+  flush after every byte mutation.
 - For read-only audit sessions, run the host with `--readonly --shutdown discard` so accidental UPDATEs cannot persist.
 
 ## Failure and Recovery
 
-- **`UPDATE bytes` returned without error but the byte didn't change.** Re-read the same address and check `program_revision()` / `cache_stats()`. Libghidra live sources refresh automatically when Ghidra's native modification number or program identity changes; inside a batched script, drop the cache first (`SELECT cache_invalidate('bytes');`) and then re-read. If the address is in a non-writable segment (e.g. `.rdata` mapped read-only), Ghidra accepts the write into its program model but a runtime debugger may refuse to apply it.
+- **`UPDATE bytes` returned without error but the byte didn't change.** Re-read the same address and check `program_revision()`. SQL rows do not survive statement close, so continued disagreement is in the underlying program/debugger state. If the address is in a non-writable segment (e.g. `.rdata` mapped read-only), Ghidra accepts the write into its program model but a runtime debugger may refuse to apply it.
 - **Breakpoint did not appear.** Check that the addr is inside a known function (`SELECT * FROM funcs WHERE addr <= 0xN AND end_addr > 0xN;`); breakpoints set on data are often dropped by Ghidra.

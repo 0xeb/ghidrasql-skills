@@ -2,7 +2,7 @@
 
 A representative bottom-up struct recovery against a single shared structure.
 
-The example below is written as if you were running it as a single batched script (`-f script.sql` or a multi-statement REPL input), so the `cache_invalidate` calls between writes and re-reads matter. If you instead issue each statement as its own `/query` call (one-shot mode), the cache is rebuilt on every query and the explicit invalidations become no-ops.
+The example may run as a single batched script (`-f script.sql`) or as separate REPL/HTTP statements. Every SQL statement gets fresh, query-scoped materialisation.
 
 ## Setup
 
@@ -96,8 +96,7 @@ INSERT INTO apply_type_param (func_addr, ordinal, type_name) VALUES (0x401100, 0
 INSERT INTO apply_type_param (func_addr, ordinal, type_name) VALUES (0x401200, 0, 'Session *');
 INSERT INTO apply_type_param (func_addr, ordinal, type_name) VALUES (0x401300, 0, 'Session *');
 
--- Force re-decompile
-SELECT cache_invalidate('pseudocode');
+-- Re-decompile in the following statements.
 SELECT text FROM pseudocode WHERE func_addr = 0x401100;
 SELECT text FROM pseudocode WHERE func_addr = 0x401200;
 SELECT text FROM pseudocode WHERE func_addr = 0x401300;
@@ -112,7 +111,6 @@ UPDATE type_members
 SET member_type = 'uint16_t'
 WHERE parent_type_name = 'Session' AND member_name = 'name_len';
 
-SELECT cache_invalidate('pseudocode');
 SELECT text FROM pseudocode WHERE func_addr = 0x401100;
 ```
 

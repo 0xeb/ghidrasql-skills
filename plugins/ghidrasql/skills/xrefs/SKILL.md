@@ -29,23 +29,29 @@ Route to:
 |---|---|---|---|
 | `xrefs` | `WHERE from_addr = X` or `to_addr = X` | **No (post-filter scan)** | Cached flat list; filter narrows result, not work |
 | `xref_index` | `WHERE src_func_addr = X` or `dst_func_addr = X` | **No (post-filter scan)** | Same, with function-attribution columns. **`xref_index` is a TABLE, not a view.** |
-| `callgraph_edges` | any | View over `disasm_calls` | Pre-attributed; cheap when query already has `func_addr` |
-| `callers`, `callees` | `WHERE func_addr = X` | View | Pre-attributed; preferred for "who calls X" / "what does X call" |
+| `callgraph_edges` | `WHERE src_func_addr = X`, `dst_func_addr = X`, or `call_site = X`; `call_site IN (...)` | **Yes** | Function predicates use one bounded call-edge RPC; each exact site resolves and reads only its containing function |
+| `callers`, `callees` | `WHERE func_addr = X` | **Yes** | Resolved function edges only; push through to the corresponding exact call-edge direction |
 | `string_refs` | `WHERE func_addr = X` or `string_value LIKE ...` | View | Pre-attributed function ↔ string |
 
-For function-scoped questions, prefer the **views** (`callgraph_edges`, `callers`, `callees`, `string_refs`) over rebuilding joins on raw `xrefs` — they materialise the function attribution.
+For function-scoped questions, prefer the **views** (`callgraph_edges`, `callers`, `callees`, `string_refs`) over rebuilding joins on raw `xrefs`. Exact source- or destination-function call-edge reads return both function identities in the same bounded RPC. Exact `call_site` reads resolve the containing function and filter only its edges; SQLite drives `call_site IN (...)` as one exact lookup per value. Keep the predicate visible to SQLite; forcing the view through a materialized CTE defeats pushdown and scans the full graph.
+
+`callers` and `callees` intentionally expose resolved function-to-function
+edges. Use `disasm_calls` when the task must retain unresolved/raw call targets;
+that compatibility view does not carry the same exact destination-function
+cost guarantee.
 
 ## Do This First
 
-Confirm the graph is populated:
+For a cheap target check, query one known function in either direction:
 
 ```sql
-SELECT COUNT(*) AS edges FROM callgraph_edges;
-SELECT COUNT(*) AS xref_edges FROM xref_index;
-SELECT COUNT(*) AS string_hits FROM string_refs;
+SELECT * FROM callgraph_edges WHERE src_func_addr = 0x401000;
+SELECT * FROM callgraph_edges WHERE dst_func_addr = 0x401000;
+SELECT * FROM callgraph_edges WHERE call_site IN (0x401120, 0x401188);
 ```
 
-Then narrow to the target function, import, or string.
+Whole-surface counts are diagnostic scans, not pre-flight requirements. Run them
+only when the task genuinely requires global graph statistics.
 
 ## Common Patterns
 
@@ -159,6 +165,8 @@ ORDER BY from_addr, to_addr;
 ## Critical Rules
 
 - Prefer `callgraph_edges`, `callers`, `callees`, and `string_refs` over rebuilding joins by hand.
+- Use `disasm_calls` instead when unresolved/raw targets are required; do not describe that broader compatibility surface as a bounded exact destination lookup.
+- Use exact `src_func_addr = X`, `dst_func_addr = X`, or `call_site = X` predicates for bounded call-graph reads. `call_site IN (...)` remains bounded. Do not hide these predicates in forced materialized CTEs.
 - Prefer `xref_index` when the query needs raw edges plus `src_func_addr` or `dst_func_addr`.
 - Keep recursive CTEs target-specific, bound depth, and track visited nodes in the path string.
 - Avoid correlated subqueries over `xrefs`/`xref_index`; aggregate once in a CTE and join back.

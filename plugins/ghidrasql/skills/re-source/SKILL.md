@@ -98,7 +98,8 @@ For each seed, hand off to `annotations` with the standard mutation loop:
 5. Set the function's prototype: `UPDATE funcs SET prototype = '...' WHERE addr = 0xADDR;`.
 6. Plate-comment the function: `INSERT INTO comments (addr, comment, source) VALUES (0xADDR, 'summary', 'plate');`.
 7. Tag progress: `INSERT INTO function_tag_mappings (func_addr, tag_name) VALUES (0xADDR, 'progress:annotated');`.
-8. `SELECT save_database();`.
+8. Optionally `SELECT save_database();` as a periodic checkpoint; normal managed
+   shutdown saves once by default.
 
 If the decompilation now "looks like source", drop the `seed` tag and move up.
 
@@ -188,12 +189,8 @@ WHERE param_type = 'void *' AND ordinal = 0
 Re-decompile each affected function and verify the new field accesses look right:
 
 ```sql
--- libghidra live mode: reuses cache until the native freshness token changes, then refreshes automatically
+-- Each SQL statement reads/decompiles from the live source.
 SELECT text FROM pseudocode WHERE func_addr = <callee_addr>;  -- substitute each affected callee
-
--- inside a batched script, drop the cache first so the re-decompile sees fresh data:
---   SELECT cache_invalidate('pseudocode');
---   SELECT text FROM pseudocode WHERE func_addr = <callee_addr>;
 ```
 
 If a field access still looks wrong, refine the struct (`UPDATE type_members SET member_type = ...` or `INSERT INTO type_members ...`) and re-decompile.
@@ -226,7 +223,10 @@ LIMIT 30;
 
 ## Critical Rules
 
-- **Save often.** `SELECT save_database();` after every function. Headless saves can occasionally not persist — losing one annotated function is recoverable, losing thirty is not.
+- **Verify often.** Re-read every annotated function immediately. Periodic clean
+  shutdown/reopen checks are appropriate for long campaigns; any successful
+  write that reverts is a tooling bug to preserve and diagnose, not expected
+  behavior.
 - **One function at a time.** Concurrent decompiler reads against the same host can deadlock. Don't fork annotation work across processes.
 - **Iterate types, don't perfect them up front.** A struct with 3 known fields is more useful than a guess at all 12. Re-decompile, observe new offsets, refine.
 - **Callees first, callers second.** Every annotated callee makes its callers easier — never the reverse.

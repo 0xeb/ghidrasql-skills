@@ -179,7 +179,11 @@ UPDATE/DELETE on these views is not implemented — they are write-paths only.
 ## parse_decls() Semantics
 
 - Standard C only. No `#include`, no `#define`, no comments-as-pragmas.
-- Standard fixed-width types resolve correctly: `uint8_t`, `uint16_t`, `uint32_t`, `int8_t`, `size_t`, `ptrdiff_t`. (Older builds mis-mapped `uint8_t`/`uint16_t`/`uint32_t`; current builds resolve them correctly.)
+- The live host seeds exact typedef identities for `int8_t`/`uint8_t`,
+  `int16_t`/`uint16_t`, `int32_t`/`uint32_t`, and
+  `int64_t`/`uint64_t`, so these names work without `<stdint.h>`. Names such as
+  `size_t` or `ptrdiff_t` still need to exist in the program type manager or be
+  declared explicitly because preprocessing and headers are intentionally absent.
 - Returns count of newly created types or `-1` on error. **Partial failures are silent** — verify by re-reading `types` after the call.
 - Re-running `parse_decls()` for an already-imported declaration returns `0`, not an error. It is idempotent for the no-op case.
 
@@ -201,7 +205,7 @@ SELECT name, kind FROM types WHERE name IN ('Command', 'CmdType');
 
 - Use standard C declarations with `parse_decls()` — preprocessor directives are not supported.
 - Import declarations **before** applying signatures or member types that depend on them.
-- Re-read `pseudocode` after type changes that affect decompilation. In one-shot mode, the next query already sees the updated decompilation; inside a batched script, drop the cache first: `SELECT cache_invalidate('pseudocode'); SELECT text FROM pseudocode WHERE func_addr = 0xX;`.
+- Re-read `pseudocode` after type changes that affect decompilation. The next statement reads/decompiles fresh, including inside a batch; no cache invalidation call is required.
 - **`signatures` writes only `name` and `prototype`** — `UPDATE signatures SET name = ...` works for function rows only (it renames the owning function, same as writing `funcs.name`); other columns (`calling_convention`, `return_type`, ...) are read-only.
 
 ## Failure and Recovery

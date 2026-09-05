@@ -14,7 +14,35 @@ Name-scoped pseudocode:
 SELECT func_addr, text FROM pseudocode WHERE func_name = 'main';
 ```
 
-`pseudocode` returns at most one row per function. The `text` column contains the entire decompilation as a single string. Prefer `func_addr` when you already know the address; exact `func_name = ...` is pushed down and can return multiple rows if names collide.
+`pseudocode` returns at most one row per function. Prefer `func_addr` when you
+already know the address; exact `func_name = ...` is pushed down and can return
+multiple rows if names collide.
+
+For a libghidra live source, one address-scoped row maps directly to
+`GetDecompilation(address, timeout_ms)`, which the extension implements with
+`DecompilerService/DecompileFunction`. On success, `text` is the unchanged
+Ghidra `DecompiledFunction.getC()` string. No SQL or agent anchors are inserted.
+The SQL `func_addr` predicate is entry-point exact: an address inside a function
+does not produce a row under a different canonical entry point.
+
+The full status-preserving read is:
+
+```sql
+SELECT func_addr, func_name, prototype, text,
+       completed, is_fallback, error_message, is_stale
+FROM pseudocode
+WHERE func_addr = 0x401000;
+```
+
+`completed = 1 AND is_fallback = 0` proves `text` is the native successful C
+result. A failed/incomplete decompile can carry a synthetic diagnostic comment
+in `text`; `is_fallback = 1` and `error_message` distinguish it. `is_stale` is a
+compatibility summary that is 1 for incomplete or fallback results.
+
+There is no separate extended-decompile variant. `pseudocode.text` remains the
+verbatim artifact, while `decomp_tokens`, `decomp_lvars`, and
+`decompiler_listing` expose structured agent-facing context without inserting
+anchors into the C text.
 
 ## Local Variables
 
@@ -153,4 +181,4 @@ See the main skill file for the full table. Critical reminder: `ctree*` views ar
 
 ## Reminder
 
-Decompiler-backed tables are on-demand surfaces. Keep them tightly scoped by `func_addr`; exact `func_name = ...` is also safe for `pseudocode` and `decomp_lvars`. In libghidra live mode, materialized rows can be reused while the native freshness token is unchanged and refresh automatically after host-side edits change Ghidra's modification number or after the active program changes. Inside a batched script, drop the cache after a write (`SELECT cache_invalidate('pseudocode');`) before re-reading when you need an explicit rebuild.
+Decompiler-backed tables are on-demand surfaces. Keep them tightly scoped by `func_addr`; exact `func_name = ...` is also safe for `pseudocode` and `decomp_lvars`. Materialised rows live only for the current SQL statement and are destroyed when it closes, so a following statement—also inside a batch—always performs a fresh read/decompile without explicit invalidation.

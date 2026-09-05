@@ -112,9 +112,10 @@ UPDATE memory_blocks SET start_addr = 0x08000000 WHERE name = '.text';  -- rebas
 DELETE FROM memory_blocks WHERE name = 'SRAM';
 ```
 
-Writes are **not auto-saved** — persist with `SELECT save_database();` (see the
-`annotations` skill's write-workflow). The identical operations work against
-`segments` (same required/writable columns).
+Writes remain in the live Ghidra project until a checkpoint or shutdown.
+Normal managed shutdown saves once by default; `SELECT save_database();` is an
+optional periodic checkpoint. The identical operations work against `segments`
+(same required/writable columns).
 
 ## relocations
 

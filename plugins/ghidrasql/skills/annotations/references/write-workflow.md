@@ -22,7 +22,8 @@ SELECT rename_local(0x4011F0, 'arg2', 'configFile');
 INSERT INTO comments (addr, comment, source) VALUES (0x4011F0, 'Parses config file.', 'plate');
 ```
 
-Verify and save:
+Verify in the live project. The second statement is an optional,
+operator-requested checkpoint; no write invokes it automatically:
 
 ```sql
 SELECT text FROM pseudocode WHERE func_addr = 0x4011F0;
@@ -93,8 +94,9 @@ Suggested tag-naming convention for cross-session progress tracking (used by the
 - `segments`, `memory_blocks` (writable memory map — INSERT a region:
   `start_addr`, `end_addr` [, `name`, `perm`]; UPDATE `start_addr` rebases/moves
   the block; DELETE removes it. Both tables expose the same map. See the `data` skill.)
-- `perf_benchmarks` (INSERT/DELETE; key: `bench_id`; rows persisted in the program
-  database via `save_database()`, reverted by `discard_changes()`; INSERT requires a
+- `perf_benchmarks` (INSERT/DELETE; key: `bench_id`; rows remain in the live
+  program until a checkpoint or shutdown; normal managed shutdown saves by
+  default; INSERT requires a
   non-empty `bench_id` and upserts by it — re-inserting the same `bench_id` replaces
   the record; each DELETE by `bench_id` is one host-side RPC; `DELETE FROM
   perf_benchmarks` with no WHERE removes every row (one RPC per row))
@@ -103,7 +105,9 @@ Use exact row identifiers (`func_addr`, `local_id`, `ordinal`, `addr`, `tag_name
 
 ## Session End
 
-Save first, then stop the server. There is no SQL `shutdown(...)` — set the exit policy at launch (`--shutdown save|discard|none`, default `save`) and trigger the actual stop via HTTP:
+Optionally checkpoint, then stop the server. There is no SQL `shutdown(...)` —
+set the exit policy at launch (`--shutdown save|discard|none`, default `save`)
+and trigger the actual stop via HTTP:
 
 ```bash
 curl -X POST http://127.0.0.1:8081/shutdown

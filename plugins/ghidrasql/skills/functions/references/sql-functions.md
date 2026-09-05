@@ -22,18 +22,17 @@ ORDER BY name, narg;
 
 ## Pseudocode
 
-`pseudocode` is the full-function decompiler table. Use `func_addr` for deterministic reads; exact `func_name = ...` is also pushed down. `decomp_lvars` has the same exact `func_name` pushdown for name-scoped local discovery.
+`pseudocode` is the full-function decompiler table. Use `func_addr` for deterministic reads; exact `func_name = ...` is also pushed down. For a strict native result, require `completed = 1 AND is_fallback = 0` and inspect `error_message` otherwise. On success, `text` is the unchanged Ghidra `getC()` string. `decomp_lvars` has the same exact `func_name` pushdown for name-scoped local discovery.
 
-On libghidra live sources, `pseudocode` rows are reused while the native freshness token is unchanged and refreshed automatically after ghidrasql edits, external host edits, or active-program switches. Inside a batched script, drop the cached surface first when you need to force a rebuild:
+`pseudocode` rows live only for the current SQL statement. A following statement, including one inside a batch, reads/decompiles fresh:
 
 ```sql
-SELECT cache_invalidate('pseudocode');
 SELECT text FROM pseudocode WHERE func_addr = 0x401000;
 ```
 
 ## Type Import
 
-- `parse_decls(source_text)` — runs C declarations through Ghidra's CParser. Standard C only; no preprocessor, no `#include`. Returns `count_of_newly_created_types` (0 if everything already existed) or `-1` on parse error. Verify by re-reading `types`.
+- `parse_decls(source_text)` — runs C declarations through Ghidra's CParser. Standard C only; no preprocessor or `#include`. Ghidra's CParser does **not** provide `<stdint.h>`, so `int8_t`/`uint32_t`/`uint64_t` and friends are not predefined: declare the widths you need (`typedef unsigned int uint32_t;`) or use the built-in types directly. Returns `count_of_newly_created_types` (0 if everything already existed) or `-1` on parse error. Verify by re-reading `types`.
 
 ## Search / Full-text
 
@@ -63,25 +62,28 @@ SELECT text FROM pseudocode WHERE func_addr = 0x401000;
 
 ## Source and Lifecycle
 
-- `save_database()` — commit pending mutations to the Ghidra project. Returns `1` on success. **Caveat — verify before trusting:** in some configurations `save_database()` can return `1` without the change persisting after a project reopen. To prove a write survived, save → shut down the host → reconnect with `--readonly --no-analyze` → re-query the row and compare.
+- `save_database()` — voluntary checkpoint for pending mutations, callable at
+  any point in an interactive or headless session. Returns `1` on success.
+  Normal managed shutdown saves once by default. If a reported success does not
+  survive shutdown/reopen, that is a persistence bug: preserve the project/logs
+  and fix the save path rather than treating re-application as normal workflow.
 - `discard_changes()` — roll back pending mutations. Returns `1`.
-- `refresh_database()` — invalidate caches and reload from source. Returns `1`.
+- `refresh_database()` — explicitly reload the source. Returns `1`.
 
-## Cache Helpers
+## Compatibility Cache Helpers
 
 These three are real SQL functions — `pragma_function_list` shows them.
 
-- `cache_stats()` — returns a JSON string with `cache_invalidations_total` (cumulative counter), `last_seen_freshness_token`, `source_freshness_token`, revision compatibility fields, and `schema_tables` (list of cacheable tables).
-- `cache_invalidate('<table>')` — drop one table's cache so the next read pulls fresh data. Returns `0`/`1`.
-- `cache_invalidate_all()` — drop every cached table. Returns `0`/`1`.
+- `cache_stats()` — returns compatibility/introspection JSON.
+- `cache_invalidate('<table>')` — compatibility no-op for query-scoped tables. Returns `0`/`1` according to whether the table name exists.
+- `cache_invalidate_all()` — compatibility no-op for query-scoped tables. Returns `1`.
 
-**When this matters:** materialisation is **freshness-token scoped** for libghidra live sources. Repeated `/query` calls can reuse rows while `program_id`, Ghidra's modification number, program path, and available file metadata are unchanged. External Ghidra UI/API edits and active-program switches refresh automatically on the next query. Custom sources without freshness tracking still invalidate on every one-shot query. Cache helpers are most useful inside batched scripts (`-f`, multi-statement REPL input) or when forcing one surface to rebuild.
+Materialisation is strictly **query scoped**. It is destroyed at statement close, including between statements in a batch, so ordinary workflows never need these functions for freshness.
 
 Worked example inside a batch (`-f`):
 
 ```sql
 SELECT set_local_type(0x401000, 'arg0', 'char *');   -- write
-SELECT cache_invalidate('decomp_lvars');              -- drop the cache built earlier in the same batch
 SELECT local_id, name, type FROM decomp_lvars         -- fresh read
 WHERE func_addr = 0x401000;
 ```
@@ -95,6 +97,9 @@ WHERE func_name = 'main';
 
 ## Notes
 
-- Saving is explicit. **Nothing auto-commits** — even after `parse_decls()`, `rename_local()`, `set_local_type()` you still need `save_database()` to persist.
-- `parse_decls()`, `rename_local()`, `set_local_type()` already go through the Ghidra type system / decompiler and trigger cache invalidation. Inside a batch script, `cache_invalidate('<table>')` between the write and a re-read is still a useful explicit rebuild point.
+- Successful `parse_decls()`, `rename_local()`, `set_local_type()`, and writable
+  table operations update the live project. Normal managed shutdown persists
+  them once by default; `save_database()` is an optional periodic checkpoint.
+  Discard, none, and read-only behavior must be selected explicitly.
+- `parse_decls()`, `rename_local()`, and `set_local_type()` go through the Ghidra type system/decompiler. A later SQL statement reads fresh without explicit invalidation.
 - There is **no `shutdown(...)` SQL function**. Stop the server with `POST /shutdown`; the launch-time `--shutdown save|discard|none` policy decides what happens to the project on exit in managed mode (in proxy mode the upstream host is untouched).

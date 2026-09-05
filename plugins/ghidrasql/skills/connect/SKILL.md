@@ -35,7 +35,7 @@ Once `binary` and `funcs > 0` come back, route by user intent:
 | decompile / pseudocode / locals / params | `decompiler` | `SELECT text FROM pseudocode WHERE func_addr = 0xX;` |
 | ctree / AST patterns | `decompiler` | `SELECT * FROM ctree_v_calls WHERE func_addr = 0xX;` |
 | low-level P-code / IR / dataflow | `decompiler` | `SELECT seq, op, addr FROM ir_ops WHERE func_addr = 0xX ORDER BY seq;` |
-| rename / comment / signature / lvars | `annotations` | READ first, then UPDATE, then `SELECT save_database();` |
+| rename / comment / signature / lvars | `annotations` | READ first, then UPDATE, then re-read; normal shutdown saves |
 | struct / enum / typedef / parse C | `types` | `SELECT parse_decls('...'); SELECT * FROM type_members WHERE parent_type_name = 'X';` |
 | breakpoints / patch bytes | `debugger` | `SELECT * FROM breakpoints;` |
 | recursive bottom-up source recovery | `re-source` | starts with leaf callees and iterates |
@@ -68,25 +68,29 @@ SELECT name, narg FROM pragma_function_list WHERE name LIKE 'search_%';
 
 ### 3. Mandatory Mutation Loop
 
-Read → Write → `SELECT save_database();` → re-read to verify.
+Read → Write → re-read to verify. Mutations remain in the live Ghidra project;
+normal managed shutdown saves once by default. `save_database()` is an optional
+periodic checkpoint, not a per-mutation requirement.
 
 ```sql
 SELECT name, prototype FROM funcs WHERE addr = 0x4011F0;     -- read
 UPDATE funcs SET name = 'parseConfig' WHERE addr = 0x4011F0;  -- write
-SELECT save_database();                                           -- commit
 SELECT name FROM funcs WHERE addr = 0x4011F0;                  -- verify
 ```
 
-**Caveat — verify saves explicitly:** `save_database()` returning `1` does not always mean the change persisted (in some configurations the save is silently dropped on reopen). To prove a critical write survived, run this loop:
+For a critical campaign, a shutdown/reopen check is still a useful audit:
 
 ```
-SELECT save_database();
 -- shut the host down (POST /shutdown for the SQL server, or exit the REPL)
--- reconnect: ghidrasql --ghidra ... --readonly --no-analyze ...
+-- reconnect normally in storage mode with --no-analyze
 SELECT name FROM funcs WHERE addr = 0xX;   -- compare against the post-write value
 ```
 
-If the post-reopen value matches, the save is durable. If it reverts, re-apply the mutation and try again before continuing.
+If changes do not survive a clean save-policy shutdown, or if an explicit
+`save_database() == 1` checkpoint does not survive reopen, treat that as a
+persistence bug: preserve the project and logs, record the
+Ghidra/libghidra/GhidraSQL revisions, and stop mutating until the save path is
+fixed. Do not normalize silent reversion into a routine re-apply loop.
 
 ### 4. Performance
 
@@ -95,12 +99,15 @@ If the post-reopen value matches, the save is durable. If it reverts, re-apply t
 | `pseudocode`, `decomp_lvars` | `WHERE func_addr = X` or exact `WHERE func_name = 'name'` | Decompiles every function. At ~500 ms per function, a binary with thousands of functions takes many minutes per query |
 | `decomp_tokens`, `decomp_comments` | `WHERE func_addr = X` | Same |
 | `blocks`, `cfg_edges` | `WHERE func_addr = X` | Per-function CFG built for every function |
-| `instructions`, `instruction_operands` | `WHERE func_addr = X` or exact `WHERE addr = X` (pushed down) | A range or mnemonic-only predicate scans the whole corresponding table |
+| `instructions` | `WHERE func_addr = X`, exact `WHERE addr = X`, or a bounded `addr` range | An unconstrained or mnemonic-only query scans every instruction |
+| `instruction_operands` | `WHERE func_addr = X` or exact `WHERE addr = X` | A range or unscoped query scans the whole operand table |
 | `xrefs`, `xref_index` | `WHERE from_addr = X` or `to_addr = X` (post-filter scan) | Cache build over every xref edge |
+| `call_edges`, `callgraph_edges` | exact `WHERE src_func_addr = X`, `dst_func_addr = X`, or `call_site = X`; `call_site IN (...)` is a bounded set of exact lookups | Range/non-key predicates or an unscoped read scan the whole call graph |
+| `callers`, `callees` | exact `WHERE func_addr = X` | Resolved function edges only; unscoped reads scan the whole call graph |
 | `bytes` | `addr = X` or range (streamed window) | Streams every mapped byte — bounded memory, but time proportional to the whole image |
-| `comments` | `addr = X` or range (post-filter scan) | Whole-comment-table scan |
+| `comments` | exact `addr = X` | A range or unscoped query scans the whole comment table |
 
-`pseudocode`/`decomp_lvars`/`blocks`/`cfg_edges`/`instructions`/`instruction_operands` *push* the function filter (`func_addr`) into the source — without it, you trigger work proportional to the whole program. For `pseudocode` and `decomp_lvars`, exact `func_name = ...` is also pushed down; `instructions` and `instruction_operands` additionally push exact `addr`. An instruction address range and `instructions.mnemonic` are client-side scans, not bounded source reads. `xrefs`/`comments` are post-filter scans — the filter narrows the **result set** but not the **work**. `bytes` is a streaming windowed generator: a point (`addr =`) or range predicate streams only the requested window, while an unconstrained scan streams the whole image (bounded memory, but time proportional to every mapped byte). When the question is function-scoped, prefer the narrow entry-point views (`disasm_calls`, `disasm_blocks`, `function_calls`, `string_refs`, `callgraph_edges`) over raw tables.
+`pseudocode`/`decomp_lvars`/`blocks`/`cfg_edges`/`instructions`/`instruction_operands` *push* the function filter (`func_addr`) into the source — without it, you trigger work proportional to the whole program. For `pseudocode` and `decomp_lvars`, exact `func_name = ...` is also pushed down. `instructions` pushes exact addresses and bounded address ranges; `instruction_operands` pushes exact addresses. Exact `src_func_addr`, `dst_func_addr`, and `call_site` equality pushes through `call_edges` and `callgraph_edges`; SQLite evaluates `call_site IN (...)` as one exact lookup per value. Exact `func_addr` equality pushes through the resolved-function `callers` and `callees` views. Keep those predicates visible rather than forcing a materialized wrapper. Use `disasm_calls` only when unresolved/raw call targets are required. A mnemonic-only instruction predicate remains a full scan. `xrefs` remain post-filter scans. `comments` pushes an exact address, but a range is a post-filter scan. `bytes` is a streaming windowed generator: a point (`addr =`) or range predicate streams only the requested window, while an unconstrained scan streams the whole image (bounded memory, but time proportional to every mapped byte). When the question is function-scoped, prefer the narrow entry-point views (`callers`, `callees`, `disasm_blocks`, `function_calls`, `string_refs`, `callgraph_edges`) over raw tables.
 
 See [references/cost-model.md](references/cost-model.md) for the full table with file:line citations.
 
@@ -115,9 +122,9 @@ See [references/cost-model.md](references/cost-model.md) for the full table with
 | `analyzeHeadless` never prints `LIBGHIDRA_HEADLESS_READY` | Check the log for an exception or unsupported binary format. CLI-spawned hosts now bind an **auto (ephemeral) RPC port**, so several instances no longer collide there; the SQL HTTP port (default 8081) can still conflict. Pass `--rpc-port N` only if you need to pin the RPC port |
 | Stale `*.lock` / `*.lock~` after force-kill | Confirm `java.exe` is gone, then delete both lock files |
 | GUI host stalls under concurrent decompiler reads | Overlapping requests against `pseudocode`/`decomp_lvars`/`decomp_comments` can deadlock the host on a fair `ReentrantReadWriteLock`. Workaround: serialise decompiler-backed queries against the same host; do not run two ghidrasql clients hitting decompiler tables in parallel |
-| Query returns stale rows after a write or external edit | Check `SELECT program_revision()` and `SELECT cache_stats();`. Libghidra live sources refresh automatically when the native freshness token changes; use `SELECT cache_invalidate('<table>');` or `refresh_database()` to force a rebuild, especially inside batched scripts |
+| Query returns stale rows after a write or external edit | Check `SELECT program_revision()` and re-read the exact row. SQL materialisation is destroyed at statement close; continued disagreement points to the source/decompiler or an unapplied mutation. Use `refresh_database()` only to request an explicit source reload. |
 | Host hangs after a wide `comments` range query | `getComments()` over wide ranges can hang the host. Use exact-addr `WHERE addr = X` instead of range scans |
-| `/query` HTTP layer wedges while `/health` still answers | Recovery path: spawn a fresh `ghidrasql --url http://127.0.0.1:<rpc-port>` directly against the LibGhidraHost RPC port (`unset GHIDRA_INSTALL_DIR` first if set). The new process bypasses the wedged HTTP layer and can run `SELECT save_database()` to commit pending state before the orphaned tree is killed |
+| `/query` runs far longer than expected while `/health` still answers | First send `curl -X POST -d '' http://127.0.0.1:<sql-port>/cancel`. This interrupts SQLite and forwards cancellation to the active LibGhidraHost RPC. A read may return accumulated rows with `partial:true` plus a cancellation warning; a zero-row read or mutation returns an error. Confirm `/health/deep` returns to zero active RPCs, then reuse the service. If an older or mismatched host cannot accept cancellation, the endpoint returns 502; attach a fresh `ghidrasql --url http://127.0.0.1:<rpc-port>` process and save pending state before stopping the orphaned tree. |
 | Individual RPC wedges (e.g. a pathological signature parse) tie up the worker | Lower the per-RPC timeout via `--rpc-timeout-ms <N>` (default 0 → libghidra's 120 s). Wedged calls fail with a timeout error and the worker frees up; observable via `/health/deep` |
 | Local rename / type apply over-propagates through reused decompiler temporaries | The decompiler shares storage between source-level variables that happen to use the same register/stack slot, so `apply_type_local` (or a direct `decomp_lvars` UPDATE) on one site can change unrelated locals. Mitigation: back the local out to a neutral type (e.g. `char *`) and keep the recovered struct on prototypes; verify in `pseudocode` after each edit |
 | Pointer-return signature update fails with `Can't parse name: *fn` | Ghidra's CParser tokenises `<type> *fn(...)` differently from `<type>* fn(...)`. Workaround: use `char* fn` form (asterisk on the type, not the name). Same applies to `void **`, `int *`, etc. |
@@ -263,6 +270,7 @@ The SQL HTTP server exposes project-control endpoints in managed mode, in additi
 | GET | `/` | Welcome + brief help |
 | GET | `/help` | Endpoint documentation |
 | POST | `/query` | Execute SQL (body = raw SQL or JSON `{sql,continue_on_error,include_sql}`, single or semicolon-separated script, response = canonical envelope) |
+| POST | `/cancel` | Cooperatively cancel the in-flight SQL query and active LibGhidraHost RPC |
 | GET | `/status` | Server status + program info |
 | GET | `/health` | Liveness probe (`{"status":"ok"}`) — does not probe the query worker |
 | GET | `/health/deep` | Readiness probe — reflects query-worker state, returns 503 when the oldest in-flight query exceeds the configured threshold |
@@ -288,7 +296,11 @@ The SQL HTTP server exposes project-control endpoints in managed mode, in additi
 
 ## Session End
 
-Save before stopping (skip this if you started with `--readonly`):
+An explicit checkpoint before stopping is optional. Normal GhidraSQL-managed
+headless shutdown saves once by default. Proxy-mode shutdown leaves the
+upstream host running and does not select a policy for it; its owner must later
+choose save/discard/none explicitly. A checkpoint may also be requested at any
+time before either kind of shutdown:
 
 ```sql
 SELECT save_database();
@@ -297,15 +309,18 @@ SELECT save_database();
 Stop the HTTP server:
 
 ```bash
-curl -X POST http://127.0.0.1:8081/shutdown
+curl -X POST -d '' http://127.0.0.1:8081/shutdown
 ```
 
 `/shutdown` returns `{"success":true}` once the listener is stopping. **What happens next depends on launch mode:**
 
 - **Managed mode (`--ghidra ... --http`):** ghidrasql owns both the SQL server and the upstream headless Java host. After the SQL server stops, the headless host is closed using the launch-time `--shutdown save|discard|none` policy (default `save`). For large pending state this can take many seconds. Wait for both `java.exe` and `ghidrasql.exe` to actually exit before reusing the project directory.
-- **Proxy mode (`--url ... --http`):** ghidrasql owns only the SQL proxy. `/shutdown` stops the proxy. The upstream LibGhidraHost is **untouched** — it keeps running. Stop it via its own RPC or kill the Java process if you own it.
+- **Proxy mode (`--url ... --http`):** ghidrasql owns only the SQL proxy. `/shutdown` stops the proxy. The upstream LibGhidraHost is **untouched** — it keeps running. Stop it through its own shutdown RPC so its save policy runs.
 
-**Never `taskkill /F` Java without saving first** — that discards changes since the last `save_database()` and leaves orphaned `*.lock` / `*.lock~` files in the project dir.
+**Never `taskkill /F` Java while relying on save-on-shutdown.** A force-kill
+bypasses the shutdown policy, can lose changes since the last optional
+checkpoint, and leaves orphaned `*.lock` / `*.lock~` files in the project
+directory.
 
 ## What ghidrasql does NOT have
 
@@ -315,7 +330,7 @@ These exist in adjacent tooling (idasql) but are explicit non-features here:
 - **No `idapython()` analog.** Java-side scripting is not exposed through ghidrasql.
 - **No `ui-context()` function.** The GUI plugin does not export selection / widget / cursor state.
 - **No `shutdown()` SQL function.** Exit policy is fixed at launch (`--shutdown save|discard|none`); trigger the actual stop with `POST /shutdown`.
-- **No `decompile` SQL helper.** Use `pseudocode` for full-function text. Each `/query` invocation refreshes relevant tables as needed; inside a batched script, call `SELECT cache_invalidate('pseudocode');` before re-reading `SELECT text FROM pseudocode WHERE func_addr = ...` if the first read materialised the cache.
+- **No `decompile` SQL helper.** Use `pseudocode` for full-function text. Each SQL statement gets fresh query-scoped materialisation, including statements inside a batch.
 
 ## REPL
 

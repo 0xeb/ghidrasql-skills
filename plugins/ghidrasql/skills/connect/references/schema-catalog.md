@@ -7,7 +7,7 @@ Manual refresh procedure:
 2. `PRAGMA table_xinfo(<surface>);`
 3. Update owner mapping here when new surfaces appear.
 
-## Tables (65)
+## Tables (67)
 
 | Surface | Kind | Owner Skill | Cols | Writable | Notes |
 |---------|------|-------------|------|----------|-------|
@@ -16,7 +16,7 @@ Manual refresh procedure:
 | `blocks` | virtual | disassembly | 6 | — | Filter by `func_addr` |
 | `bookmarks` | virtual | annotations | 4 | INSERT / UPDATE (`type`, `category`, `comment`) / DELETE | Key: addr + type + category |
 | `breakpoints` | virtual | debugger | 11 | INSERT / UPDATE (`enabled`, `type`, `size`, `condition`, `group`) / DELETE | Key: addr; `flags`, `pass_count`, `loc_type`, `loc_type_name` are read-only |
-| `call_edges` | virtual | xrefs | 5 | — | Raw call edges (src_func_addr, call_site, dst_addr, dst_func_addr, kind) |
+| `call_edges` | virtual | xrefs | 7 | — | Raw call edges (src_func_addr/name, call_site, dst_addr, dst_func_addr/name, kind); exact source/destination-function and exact call-site reads are bounded; `call_site IN (...)` performs one exact lookup per value |
 | `cfg_edges` | virtual | disassembly | 4 | — | Control-flow edges; filter by `func_addr` |
 | `comments` | virtual | annotations | 4 | INSERT / UPDATE (`comment`, `repeatable`, `source`) / DELETE | Key: addr + source + repeatable |
 | `constants` | virtual | disassembly | 6 | — | Constant value references |
@@ -46,7 +46,7 @@ Manual refresh procedure:
 | `byte_search` | virtual | data | 4 (+ hidden `pattern`, `start_addr`, `end_addr`, `max_results`) | — | Canonical cross-tool byte-pattern search (idasql shape). **Requires** `WHERE pattern = '<FlexHex>'` (or `byte_search('<FlexHex>')`); a bare scan errors. Visible: `addr`, `matched_hex` (spaced lowercase), `matched_bytes` (BLOB), `size`. Pure client-side over bounded 32 Ki candidate pages from `read_bytes`; `end_addr` is exclusive, overlap preserves cross-page matches, and `max_results`/SQL `LIMIT` stop future reads |
 | `names` | virtual | annotations | 6 | INSERT / UPDATE (`name`) / DELETE | Key: addr + name |
 | `parity_findings` | virtual | connect | 8 | — | Cross-tool parity analysis findings |
-| `perf_benchmarks` | virtual | connect | 10 | INSERT / DELETE | INSERT requires non-empty `bench_id` and **upserts by `bench_id`** (a second INSERT with the same `bench_id` replaces the record); each DELETE by `bench_id` is one host-side RPC; `DELETE FROM perf_benchmarks` (no WHERE) removes every row (one RPC per row); persisted in program Options via `save_database()`, reverted by `discard_changes()` |
+| `perf_benchmarks` | virtual | connect | 10 | INSERT / DELETE | INSERT requires non-empty `bench_id` and **upserts by `bench_id`** (a second INSERT with the same `bench_id` replaces the record); each DELETE by `bench_id` is one host-side RPC; `DELETE FROM perf_benchmarks` (no WHERE) removes every row (one RPC per row); normal shutdown saves program Options |
 | `pcode_ops` | virtual | decompiler | 11 | — | P-code op stream per function (default high/SSA) — the low-IR surface: `func_addr`, `seq`, nullable `addr` (NULL only when absent; a real address 0 stays 0), `op` (canonical P-code mnemonic), `has_output`, `output_kind`, `output_size`, `input_count`, `is_ssa`, `maturity`, `stage`. Filter by `func_addr` plus optional `maturity = high\|raw` or `stage = ssa\|raw` for an O(1) single-function RPC |
 | `pcode_varnodes` | virtual | decompiler | 10 | — | P-code value operands (5-kind): `func_addr`, `op_seq` (joins `pcode_ops.seq`), `operand_index`, `role` (out\|in), `kind` (reg\|imm\|mem\|result\|var), `space`, `offset`, `size`, `maturity`, `stage`. Filter by `func_addr` plus optional `maturity = high\|raw` or `stage = ssa\|raw` |
 | `post_dominators` | virtual | disassembly | 5 | — | Post-dominator tree; filter by `func_addr` |
@@ -54,7 +54,7 @@ Manual refresh procedure:
 | `project_files` | virtual | connect | 7 | — | Project files and folders (`path`, `folder_path`, `content_type`, `is_program`) |
 | `project_programs` | virtual | connect | 7 | — | Program-only project files; use before switching active programs |
 | `project_properties` | virtual | connect | 3 | — | Project metadata |
-| `pseudocode` | virtual | decompiler | 4 | — | Filter by `func_addr` (mandatory) |
+| `pseudocode` | virtual | decompiler | 8 | — | Exact C plus native status; filter by `func_addr` (mandatory) |
 | `register_vars` | virtual | decompiler | 7 | — | Register variables |
 | `relocations` | virtual | disassembly | 5 | — | Relocation entries |
 | `runtime_settings` | virtual | connect | 4 | UPDATE (`value`) | Writable live view over the runtime controls: `(key, value, type, scope)`, one row per runtime knob. Lists the 8 shared keys (`query_timeout_ms`, `queue_admission_timeout_ms`, `max_queue`, `hints_enabled`, `timeout_stack_depth`, `max_timeout_stack_depth`, plus the `timeout_push`/`timeout_pop` action verbs). Change a value with `UPDATE runtime_settings SET value=... WHERE key=...`; `key`/`type`/`scope`, the read-only rows and the action verbs reject writes; INSERT/DELETE are rejected. `timeout_push`/`timeout_pop` are PRAGMAs |
@@ -74,10 +74,12 @@ Manual refresh procedure:
 | `type_members` | virtual | types | 8 | INSERT / UPDATE (`member_name`, `member_type`, `comment`) / DELETE | Key: parent_type_id + ordinal |
 | `type_unions` | virtual | types | 4 | INSERT / UPDATE (`name`) / DELETE | Key: type_id |
 | `types` | virtual | types | 16 | INSERT / UPDATE (`name`) / DELETE | Key: type_id |
+| `string_refs` | virtual | xrefs | 6 | — | Now a TABLE (was a view): bounded per-function lookup. Filter by `func_addr` |
+| `leaf_funcs` | virtual | functions | 6 | — | Host-native leaf listing (no outgoing calls): addr, name, size, end_addr, namespace, prototype |
 | `xref_index` | virtual | xrefs | 7 | — | Pre-attributed xrefs: from_addr, to_addr, src_func_addr, dst_func_addr, kind, is_code, is_data |
 | `xrefs` | virtual | xrefs | 5 | — | Filter by `from_addr` or `to_addr` |
 
-## Views (81)
+## Views (80)
 
 | Surface | Owner Skill | Notes |
 |---------|-------------|-------|
@@ -91,7 +93,6 @@ Manual refresh procedure:
 | `ctree_v_calls` | decompiler | Filter by `func_addr` |
 | `disasm_blocks` | disassembly | Filter by `func_addr` |
 | `disasm_calls` | disassembly | Filter by `func_addr` |
-| `string_refs` | xrefs | string_addr, string_value, ref_addr, func_addr, func_name |
 | `ir_ops` | decompiler | Canonical low-IR projection over `pcode_ops`: `func_addr`, `seq`, `addr`, `op` (canonical P-code), `native_op` (provenance == op here), `is_ssa` (maturity-dependent), `maturity`, `stage` (passthrough filters). Filter by `func_addr` (+`maturity` = high\|raw) |
 | `ir_operands` | decompiler | Portable projection of `pcode_varnodes` (5-kind value operands): `func_addr`, `op_seq`, `operand_index`, `role`, `kind`, `text` (space), `value` (offset), `size`; join `op_seq = ir_ops.seq` |
 | `ir_maturities` | decompiler | P-code ladder: `maturity`, `stage`, `ordinal`, `is_default`, `is_ssa` (2 rows: `high` default, `raw`) |
@@ -111,7 +112,7 @@ Manual refresh procedure:
 | Parse | `parse_decls(c_source)` |
 | Lifecycle | `save_database()`, `discard_changes()`, `refresh_database()`, `program_revision()` |
 | Strings | `string_count()`, `rebuild_strings()` |
-| Cache | `cache_stats()`, `cache_invalidate(table)`, `cache_invalidate_all()` |
+| Compatibility cache introspection | `cache_stats()`, `cache_invalidate(table)`, `cache_invalidate_all()`; materialisation itself is query scoped |
 
 ## Surface Tally Footer
 
@@ -129,11 +130,16 @@ INSERT-capable tables (17): `bookmarks`, `breakpoints`, `comments`, `data_items`
 
 ## Runtime Notes
 
-- `perf_benchmarks` stores benchmark rows in Ghidra program Options (the `libghidra.PerfBenchmarks` option group). INSERT upserts by `bench_id` — re-inserting the same `bench_id` replaces the record — and DELETE by `bench_id` is atomic host-side. Changes are part of the normal save/discard cycle: `SELECT save_database()` to persist, `SELECT discard_changes()` to revert.
+- `perf_benchmarks` stores benchmark rows in Ghidra program Options (the
+  `libghidra.PerfBenchmarks` option group). INSERT upserts by `bench_id` —
+  re-inserting the same `bench_id` replaces the record — and DELETE by
+  `bench_id` is atomic host-side. Changes remain in the live program;
+  `save_database()` is an optional periodic checkpoint and normal managed
+  shutdown saves once by default.
 - `segments` and `memory_blocks` expose the same underlying memory map; writes on either table apply to both.
 - `bytes` is a streaming windowed generator: point and range queries stream only the requested window (no image materialization); an unconstrained scan streams every mapped byte in bounded memory but still visits the whole image — keep `addr` constraints for speed.
 - `apply_type_data`, `apply_type_param`, `apply_type_local` are INSTEAD OF INSERT views — UPDATE and DELETE are not implemented on them.
 - `ctree_lvars` writes route to `decomp_lvars`; prefer `decomp_lvars` directly.
 - `runtime_settings` is the writable SQL view over the runtime controls. Read a knob with `SELECT value FROM runtime_settings WHERE key='query_timeout_ms';`; change one with `UPDATE runtime_settings SET value='5000' WHERE key='query_timeout_ms';`. The two action verbs `timeout_push`/`timeout_pop` scope a temporary timeout (bounded stack, cap 64) and remain PRAGMAs. Only the `value` column is writable; `key`/`type`/`scope`, the read-only rows and the verbs reject writes, and INSERT/DELETE are rejected.
 - For column-level details at runtime: `PRAGMA table_xinfo('<table>');` or `.schema <table>` in the REPL.
-- View count (81) includes the `apply_type_*` INSTEAD OF INSERT views, the `ir_ops`/`ir_operands`/`ir_maturities`/`ir_v_*` low-IR views, and all named convenience views. Use `SELECT name FROM pragma_table_list WHERE type='view' ORDER BY name;` to enumerate at runtime.
+- View count (80) includes the `apply_type_*` INSTEAD OF INSERT views, the `ir_ops`/`ir_operands`/`ir_maturities`/`ir_v_*` low-IR views, and all named convenience views. Use `SELECT name FROM pragma_table_list WHERE type='view' ORDER BY name;` to enumerate at runtime.
