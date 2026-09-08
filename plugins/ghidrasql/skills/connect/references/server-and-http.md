@@ -171,7 +171,7 @@ SELECT text FROM pseudocode WHERE func_addr = 0x401000;
 PRAGMA ghidrasql.timeout_pop;            -- restore the previous value
 
 -- discover every knob and its live value
-SELECT key, value, type, scope FROM runtime_settings ORDER BY key;
+SELECT key, value, type, scope, kind, settable FROM runtime_settings ORDER BY key;
 ```
 
 Keys: `query_timeout_ms`, `queue_admission_timeout_ms`, `max_queue`,
