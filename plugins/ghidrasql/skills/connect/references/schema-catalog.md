@@ -11,7 +11,7 @@ Manual refresh procedure:
 
 | Surface | Kind | Owner Skill | Cols | Writable | Notes |
 |---------|------|-------------|------|----------|-------|
-| `analysis_passes` | virtual | connect | 6 | — | Analysis history |
+| `analysis_passes` | virtual | analysis | 7 | INSERT (`mode`) / DELETE (running row) | Background analysis jobs of the active program: `pass_id`, `mode` (`changed`\|`all`), `state` (`running`\|`done`\|`error`\|`cancelled`), `started_unix_ms`, `ended_unix_ms` (0 while running), `elapsed_ms`, `message`. `INSERT INTO analysis_passes(mode) VALUES ('all')` starts a job and returns at once; while it runs every other query fails with `analysis_running` (this table stays readable for polling); `DELETE ... WHERE state = 'running'` cancels it |
 | `binary` | virtual | connect | 3 | — | Key/value program metadata: `(key, value, type)`, one row per fact, `type ∈ {string, hex, bool, int}` (family-canonical shape, summary row first). Canonical keys `tool_name`, `tool_version`, `processor`, `filetype`, `image_base`, `entry_point`, `min_addr`, `max_addr`, `is_64bit`, `bits`, `endianness`, `filename`, `summary`, `md5`, `sha256` (best-effort rows omitted when unreported); ghidrasql extras `program_name`, `program_path`, `language_id`, `compiler_spec`, `analysis_id`, `host_service`, `is_headless`, `revision` |
 | `blocks` | virtual | disassembly | 6 | — | Filter by `func_addr` |
 | `bookmarks` | virtual | annotations | 4 | INSERT / UPDATE (`type`, `category`, `comment`) / DELETE | Key: addr + type + category |
@@ -50,7 +50,7 @@ Manual refresh procedure:
 | `pcode_ops` | virtual | decompiler | 11 | — | P-code op stream per function (default high/SSA) — the low-IR surface: `func_addr`, `seq`, nullable `addr` (NULL only when absent; a real address 0 stays 0), `op` (canonical P-code mnemonic), `has_output`, `output_kind`, `output_size`, `input_count`, `is_ssa`, `maturity`, `stage`. Filter by `func_addr` plus optional `maturity = high\|raw` or `stage = ssa\|raw` for an O(1) single-function RPC |
 | `pcode_varnodes` | virtual | decompiler | 10 | — | P-code value operands (5-kind): `func_addr`, `op_seq` (joins `pcode_ops.seq`), `operand_index`, `role` (out\|in), `kind` (reg\|imm\|mem\|result\|var), `space`, `offset`, `size`, `maturity`, `stage`. Filter by `func_addr` plus optional `maturity = high\|raw` or `stage = ssa\|raw` |
 | `post_dominators` | virtual | disassembly | 5 | — | Post-dominator tree; filter by `func_addr` |
-| `program_options` | virtual | connect | 4 | — | Program settings |
+| `program_options` | virtual | analysis | 8 | UPDATE (`option_value`) | The program's real Ghidra options, every category: `option_key`, `option_value`, `value_type` (`boolean`, `int`, `long`, `double`, `float`, `string`, `enum`, `file`, ...), `option_scope` (Ghidra category: `Analyzers`, `Program Information`, ...), `description`, `default_value`, `settable`, `allowed_values` (JSON array of enum constants, NULL otherwise). UPDATE only `settable = 1` rows (scalar/enum `Analyzers` options); the host types the value and rejects what the type cannot take |
 | `project_files` | virtual | connect | 7 | — | Project files and folders (`path`, `folder_path`, `content_type`, `is_program`) |
 | `project_programs` | virtual | connect | 7 | — | Program-only project files; use before switching active programs |
 | `project_properties` | virtual | connect | 3 | — | Project metadata |
@@ -67,7 +67,7 @@ Manual refresh procedure:
 | `switch_tables` | virtual | disassembly | 7 | — | Switch/case jump tables |
 | `tail_calls` | virtual | disassembly | 5 | — | Tail call optimizations |
 | `text_index` | virtual | grep | 6 | — | Full-text search index |
-| `transactions` | virtual | connect | 6 | — | Transaction log |
+| `transactions` | virtual | analysis | 4 | — | Transaction history: `tx_position`, `tx_name`, `tx_kind` (`undo`: position 1 = most recent; `redo`; `open`: the transaction in progress, position 0), `open_subtransactions` (JSON array, NULL when none) |
 | `type_aliases` | virtual | types | 4 | INSERT / UPDATE (`name`, `target_type`) / DELETE | Key: type_id |
 | `type_enum_members` | virtual | types | 5 | INSERT / UPDATE (`name`, `value`, `comment`) / DELETE | Key: type_id + ordinal |
 | `type_enums` | virtual | types | 5 | INSERT / UPDATE (`name`) / DELETE | Key: type_id |
@@ -79,7 +79,7 @@ Manual refresh procedure:
 | `xref_index` | virtual | xrefs | 7 | — | Pre-attributed xrefs: from_addr, to_addr, src_func_addr, dst_func_addr, kind, is_code, is_data |
 | `xrefs` | virtual | xrefs | 5 | — | Filter by `from_addr` or `to_addr` |
 
-## Views (80)
+## Views (78)
 
 | Surface | Owner Skill | Notes |
 |---------|-------------|-------|
@@ -97,7 +97,7 @@ Manual refresh procedure:
 | `ir_operands` | decompiler | Portable projection of `pcode_varnodes` (5-kind value operands): `func_addr`, `op_seq`, `operand_index`, `role`, `kind`, `text` (space), `value` (offset), `size`; join `op_seq = ir_ops.seq` |
 | `ir_maturities` | decompiler | P-code ladder: `maturity`, `stage`, `ordinal`, `is_default`, `is_ssa` (2 rows: `high` default, `raw`) |
 | `ir_v_calls` / `ir_v_mem_writes` / `ir_v_mem_reads` / `ir_v_branches` / `ir_v_arith` | decompiler | Portable low-IR semantic views over `pcode_ops` (`func_addr`, `seq`, `addr`, `op`); classify the op stream engine-agnostically. Filter by `func_addr` |
-| *(62 additional views)* | various | Use `SELECT name FROM pragma_table_list WHERE type='view';` to enumerate at runtime |
+| *(60 additional views)* | various | Use `SELECT name FROM pragma_table_list WHERE type='view';` to enumerate at runtime |
 
 ## SQL Functions (21)
 
@@ -120,16 +120,24 @@ Canonical write-support counts (source: `entities_tables.cpp`):
 
 | Metric | Count |
 |--------|-------|
-| Tables with INSERT support (`.insertable(` count) | **17** |
-| Tables with UPDATE-only support (no INSERT) | 7 (`decomp_lvars`, `function_locals`, `function_params`, `funcs`, `bytes`, `runtime_settings`, `signatures`) |
+| Tables with INSERT support (`.insertable(` count) | **18** |
+| Tables with UPDATE-only support (no INSERT) | 8 (`decomp_lvars`, `function_locals`, `function_params`, `funcs`, `bytes`, `program_options`, `runtime_settings`, `signatures`) |
 
-INSERT-capable tables (17): `bookmarks`, `breakpoints`, `comments`, `data_items`,
-`decomp_comments`, `function_tag_mappings`, `function_tags`, `memory_blocks`,
-`names`, `perf_benchmarks`, `segments`, `types`, `type_aliases`,
-`type_enum_members`, `type_enums`, `type_members`, `type_unions`.
+INSERT-capable tables (18): `analysis_passes`, `bookmarks`, `breakpoints`,
+`comments`, `data_items`, `decomp_comments`, `function_tag_mappings`,
+`function_tags`, `memory_blocks`, `names`, `perf_benchmarks`, `segments`,
+`types`, `type_aliases`, `type_enum_members`, `type_enums`, `type_members`,
+`type_unions`.
 
 ## Runtime Notes
 
+- Analysis control is program data, not a session setting: `program_options`
+  writes land in the program (saved by `save_database()` / normal shutdown,
+  reverted by `discard_changes()`), and each committed write is the newest
+  `transactions` undo entry. An analysis job holds the program exclusively, so
+  queries other than `analysis_passes` fail fast with `analysis_running` until it
+  finishes or is cancelled. `sql_capabilities` advertises
+  `feature.analysis_control`.
 - `perf_benchmarks` stores benchmark rows in Ghidra program Options (the
   `libghidra.PerfBenchmarks` option group). INSERT upserts by `bench_id` —
   re-inserting the same `bench_id` replaces the record — and DELETE by

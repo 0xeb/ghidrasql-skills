@@ -47,7 +47,7 @@ curl -X POST http://127.0.0.1:18080/query --data "..."
 | POST | `/refresh` | Drop ghidrasql caches and reload |
 | GET | `/project/programs` | List project programs when project control is configured |
 | GET | `/project/active` | Show the active project program |
-| POST | `/project/import` | Import a binary into the live project (`{"source_path":"...","analyze":true,"load_libraries":false}`). `load_libraries` (default false) loads/links external system libraries — off by default for fast imports |
+| POST | `/project/import` | Import a binary into the live project (`{"source_path":"...","analyze":true,"load_libraries":false,"analyzers_off":["Objective-C"],"analyzers_on":[]}`). `load_libraries` (default false) loads/links external system libraries — off by default for fast imports. `analyzers_off` / `analyzers_on` (JSON array or comma-separated string; omitted = the server's `--analyzers-off/--analyzers-on`) switch analyzers before analysis runs; the response's `analyzer_matches` lists what each pattern matched |
 | POST | `/project/open` | Switch the active program (`{"program_path":"/domain/path"}`) |
 | POST | `/project/close` | Close the active program (`{"shutdown_policy":"save|discard|none"}`) |
 | POST | `/shutdown` | Stop the SQL server (semantics depend on launch mode — see Shutdown) |
@@ -220,6 +220,9 @@ the one active program.
 `--binary` imports skip loading external system libraries by default (fast);
 add `--load-libraries` to load/link kernel32/CRT (slower, resolves
 imports-by-ordinal to names).
+`--analyzers-off/--analyzers-on <patterns>` switch Ghidra analyzers for every
+`--binary` import before its analysis runs, and are the default for later
+`POST /project/import` calls on the same server.
 
 Managed HTTP sessions can change that active program without restarting:
 

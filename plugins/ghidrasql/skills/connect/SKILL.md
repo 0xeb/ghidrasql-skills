@@ -39,6 +39,7 @@ Once `binary` and `funcs > 0` come back, route by user intent:
 | struct / enum / typedef / parse C | `types` | `SELECT parse_decls('...'); SELECT * FROM type_members WHERE parent_type_name = 'X';` |
 | breakpoints / patch bytes | `debugger` | `SELECT * FROM breakpoints;` |
 | recursive bottom-up source recovery | `re-source` | starts with leaf callees and iterates |
+| tune Ghidra analyzers / re-run analysis | `analysis` | `SELECT option_key, option_value FROM program_options WHERE option_scope = 'Analyzers' AND settable = 1;` |
 | runtime knobs / query timeout | `connect` | `SELECT key, value FROM runtime_settings; UPDATE runtime_settings SET value='5000' WHERE key='query_timeout_ms';` |
 | SQL helper lookup | `functions` | reference catalog (no warm-start) |
 
@@ -116,6 +117,8 @@ See [references/cost-model.md](references/cost-model.md) for the full table with
 | Symptom | Fix |
 |---|---|
 | `funcs` returns 0 rows | Program isn't bound — pass `--program <name>` (or `--binary` to import) and restart the host |
+| Every query fails with `analysis_running` | An analysis job owns the program. Poll `SELECT state, elapsed_ms FROM analysis_passes ORDER BY pass_id DESC LIMIT 1;` until it is `done` (that table stays readable), or cancel with `DELETE FROM analysis_passes WHERE state = 'running';` |
+| Import analysis takes far too long on a large binary | Re-import with `--analyzers-off '<pattern>,...'` for analyzers that do not apply (e.g. `Objective-C` on a pure-Swift binary), or tune an existing program with `UPDATE program_options` and `INSERT INTO analysis_passes(mode) VALUES ('all')` — see the `analysis` skill |
 | Imported PE's external imports show as ordinals, or library symbols unresolved | Imports skip loading external system libraries by default. Re-import with `--load-libraries` (or `POST /project/import {"load_libraries": true}`) to load/link kernel32/CRT (slower) |
 | Need to see every program in a project | Run `ghidrasql ... --list-project-programs`, or query `SELECT path,name FROM project_programs ORDER BY path;` |
 | `--url` rejected with "mutually exclusive" | `unset GHIDRA_INSTALL_DIR` (or `env -u GHIDRA_INSTALL_DIR ghidrasql --url ...`) and retry |
@@ -195,6 +198,21 @@ ghidrasql --ghidra <ghidra_dist> \
 > **`--load-libraries`** to load and link them (slower, and pulls the libraries into
 > the project). This applies to the CLI flag and the `POST /project/import` body
 > field `"load_libraries": true`.
+
+> **Analyzer overrides at import.** `--analyzers-off <patterns>` /
+> `--analyzers-on <patterns>` switch Ghidra analyzers off/on for every `--binary`
+> import *before* analysis runs. Patterns are comma-separated and case-insensitive;
+> one containing `*` is a whole-name glob, anything else a substring
+> (`--analyzers-off 'Objective-C,Shared Return'`). The CLI prints each analyzer it
+> switched and warns — without failing — on a pattern that matched nothing (names
+> differ across Ghidra versions and processors). The flags require `--binary`; for
+> an already-imported program use `UPDATE program_options` instead. `POST
+> /project/import` takes the same lists as `"analyzers_off"` / `"analyzers_on"`
+> (a JSON array or a comma-separated string; omitted = the CLI flags).
+
+> **Re-analyzing on reopen.** A `--program` reopen does not analyze. An explicit
+> `--analyze` there runs a full analysis job before the query/server starts and
+> waits for it (Ctrl-C cancels it).
 
 `--binary` and `--program` are repeatable. A host still has one active program; use `--program` to choose the active project domain path after imports:
 
