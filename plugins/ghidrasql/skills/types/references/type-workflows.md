@@ -12,7 +12,9 @@ typedef struct {
 ');
 ```
 
-Returns the count of newly created types (0 if everything already existed) or `-1` on parse error. Standard C only; partial failures are silent.
+Returns the count of newly created types (0 if everything already existed).
+Standard C only. A parse failure raises a SQL error carrying `[parse_error]`
+and rolls back the entire declaration import; no partial types are created.
 
 ## Apply via UPDATE
 
@@ -33,7 +35,7 @@ WHERE addr = 0x401200;
 ```sql
 INSERT INTO apply_type_data  (addr, type_name)             VALUES (0x404000, 'IMAGE_DOS_HEADER');
 INSERT INTO apply_type_param (func_addr, ordinal, type_name)  VALUES (0x401200, 0, 'Command *');
-INSERT INTO apply_type_local (func_addr, local_id, type_name) VALUES (0x401200, 'arg2', 'Result *');
+INSERT INTO apply_type_local (func_addr, local_id, type_name) VALUES (0x401200, '<local_id>', 'Result *');
 ```
 
 ## Verify
@@ -53,8 +55,13 @@ WHERE func_addr = 0x401200;
 
 The cleanest path is `parse_decls()` — Ghidra's CParser computes offsets and alignment for you:
 
+Declare required fixed-width names in the same text if the program does not
+already contain them. This example assumes a 32-bit `unsigned int`; verify
+the target's data organization before choosing the underlying C type.
+
 ```sql
-SELECT parse_decls('typedef struct {
+SELECT parse_decls('typedef unsigned int uint32_t;
+typedef struct {
   uint32_t magic;
   uint32_t flags;
   char     tag[8];

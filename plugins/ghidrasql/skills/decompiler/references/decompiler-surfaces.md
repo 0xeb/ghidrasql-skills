@@ -56,18 +56,18 @@ FROM decomp_lvars
 WHERE func_name = 'main';
 ```
 
-`decomp_lvars` supports the same exact name-scoped read pattern as `pseudocode`; it can return multiple functions if names collide. `local_id` is a stable Ghidra identifier (`arg0`, `arg1`, ..., `var_24`, `local_8`, ...). `storage` looks like `"Stack[0x4]:4"` for stack locals or a register name (`"EAX:4"`) for register-allocated locals.
+`decomp_lvars` supports the same exact name-scoped read pattern as `pseudocode`; it can return multiple functions if names collide. `local_id` is an opaque, stable key (`local:Stack[-0x18]` for a stack variable, `local:<storage>:<first-use offset>` for a register one): read it from `decomp_lvars` and pass it back unchanged. `storage` looks like `"Stack[0x4]:4"` for stack locals or a register name (`"EAX:4"`) for register-allocated locals.
 
 Use the exact `local_id` you just read for writes:
 
 ```sql
-SELECT rename_local(0x401000, 'arg0', 'configHandle');
-SELECT set_local_type(0x401000, 'arg0', 'HANDLE');
+SELECT rename_local(0x401000, '<local_id>', 'configHandle');
+SELECT set_local_type(0x401000, '<local_id>', 'HANDLE');
 
 -- Or via direct UPDATE (works for name; may fail for type on array locals):
 UPDATE decomp_lvars
 SET name = 'configHandle'
-WHERE func_addr = 0x401000 AND local_id = 'arg0';
+WHERE func_addr = 0x401000 AND local_id = '<local_id>';
 ```
 
 ## Decompiler Tokens
@@ -177,7 +177,7 @@ WHERE func_addr = 0x401000;
 
 ## ctree* Views
 
-See the main skill file for the full table. Critical reminder: `ctree*` views are **not** Ghidra's real PcodeAST — they are SQL compositions over `call_edges`, `loops`, `blocks`, `funcs`, `instructions`, and `decomp_lvars`. Useful for pattern catalogs (`ctree_v_calls_in_loops`, `ctree_v_leaf_funcs`, `ctree_v_call_chains`) but not for syntactically exact AST matching. For that, use `decomp_tokens`.
+See the main skill file for the full table. Critical reminder: `ctree*` views are **not** Ghidra's real PcodeAST — they are SQL compositions over `call_edges`, `loops`, `blocks`, `funcs`, `leaf_funcs`, `instructions`, and `decomp_lvars`. `ctree_v_leaf_funcs` aliases the native leaf listing without decompilation. These views are useful for pattern catalogs (`ctree_v_calls_in_loops`, `ctree_v_leaf_funcs`, `ctree_v_call_chains`) but not for syntactically exact AST matching. For that, use `decomp_tokens`.
 
 ## Reminder
 

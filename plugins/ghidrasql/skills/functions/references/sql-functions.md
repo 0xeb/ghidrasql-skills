@@ -17,7 +17,7 @@ ORDER BY name, narg;
 
 ## Decompiler Variable Mutation
 
-- `rename_local(func_addr, local_id, new_name)` — rename via direct RPC. Equivalent to `UPDATE decomp_lvars SET name = ... WHERE func_addr = ... AND local_id = ...`.
+- `rename_local(func_addr, local_id, new_name)` — rename via direct RPC. Equivalent to `UPDATE decomp_lvars SET name = ... WHERE func_addr = ... AND local_id = ...`. Returns 1; a failure is a SQL error carrying `[code]: message` (`[not_found]` for an unknown `local_id`).
 - `set_local_type(func_addr, local_id, new_type)` — same shape, type edit.
 
 ## Pseudocode
@@ -32,7 +32,7 @@ SELECT text FROM pseudocode WHERE func_addr = 0x401000;
 
 ## Type Import
 
-- `parse_decls(source_text)` — runs C declarations through Ghidra's CParser. Standard C only; no preprocessor or `#include`. Ghidra's CParser does **not** provide `<stdint.h>`, so `int8_t`/`uint32_t`/`uint64_t` and friends are not predefined: declare the widths you need (`typedef unsigned int uint32_t;`) or use the built-in types directly. Returns `count_of_newly_created_types` (0 if everything already existed) or `-1` on parse error. Verify by re-reading `types`.
+- `parse_decls(source_text)` — runs C declarations through Ghidra's CParser. Standard C only; no preprocessor or `#include`. Ghidra's CParser does **not** provide `<stdint.h>`, so `int8_t`/`uint32_t`/`uint64_t` and friends are not predefined: declare the widths you need (`typedef unsigned int uint32_t;`) or use the built-in types directly. Returns `count_of_newly_created_types` (0 if everything already existed); text that does not parse is a SQL error carrying `[parse_error]: <reason>`. Verify by re-reading `types`.
 
 ## Search / Full-text
 
@@ -83,7 +83,7 @@ Materialisation is strictly **query scoped**. It is destroyed at statement close
 Worked example inside a batch (`-f`):
 
 ```sql
-SELECT set_local_type(0x401000, 'arg0', 'char *');   -- write
+SELECT set_local_type(0x401000, '<local_id>', 'char *');   -- write
 SELECT local_id, name, type FROM decomp_lvars         -- fresh read
 WHERE func_addr = 0x401000;
 ```

@@ -102,6 +102,27 @@ ORDER BY operand_index;
 - For "what does this function call?" prefer `disasm_calls` over scanning `instructions` for `CALL` opcodes — `disasm_calls` resolves callee names from `funcs`/`names`.
 - Hand off to `decompiler` once instruction-level evidence is enough.
 
+## High Addresses (>= 2^63)
+
+Kernel images live at or above `0x8000000000000000` (`0xFFFFF800...`,
+`0xFFFFFFFF8...`), which SQL holds as **negative INTEGERs**: `ORDER BY addr`
+lists them first, and a function or block that straddles 2^63 is found by every
+`addr` / `func_addr` filter. Write the addresses as hex literals or the negative
+decimal (never a decimal >= 2^63: a REAL, which matches nothing), and scope the
+high half with `BETWEEN <high hex> AND -1`:
+
+```sql
+-- Kernel-half functions, in address order
+SELECT printf('0x%X', addr) AS addr, name, size
+FROM funcs
+WHERE addr BETWEEN 0xFFFFF80000000000 AND -1
+ORDER BY addr;
+```
+
+`segments` / `memory_blocks` bounds are unsigned: `end_addr` is exclusive and
+modulo 2^64 (`0` maps through `0xFFFFFFFFFFFFFFFF`), must lie above `start_addr` in
+unsigned terms, and a block may straddle 2^63.
+
 ## CFG and Loop Surfaces
 
 ```sql
@@ -176,7 +197,7 @@ ORDER BY start_addr;
 |---|---|
 | `disasm_calls` | Every call site with attributed callee (`func_addr`, `addr`, `callee_addr`, `callee_name`, `kind`) — prefer over `instructions` scans |
 | `disasm_blocks` | Block layout with computed `size` |
-| `disasm_v_leaf_funcs` | Functions that make no calls (mnemonic-derived; complementary to `ctree_v_leaf_funcs`) |
+| `disasm_v_leaf_funcs` | Alias over native `leaf_funcs` (addr, name), identical to `ctree_v_leaf_funcs`; no decompilation |
 | `disasm_v_call_chains` | Recursive call-chain projection from `disasm_calls` |
 | `cfg_edges_detailed` | `cfg_edges` enriched with attributes |
 | `loop_summary` | One row per loop with kind/depth/block_count |

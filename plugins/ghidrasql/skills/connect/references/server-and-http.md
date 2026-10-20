@@ -15,7 +15,7 @@ Raw SQL over HTTP requires proxy or managed mode:
 # Proxy mode: attach to an existing host, expose a SQL HTTP server
 ghidrasql --url http://127.0.0.1:18080 --http --port 8081 --bind 127.0.0.1
 
-curl -X POST http://127.0.0.1:8081/query --data "SELECT * FROM binary;"
+curl -X POST http://127.0.0.1:8081/query --data-binary "SELECT * FROM binary;"
 ```
 
 > **The `/query` body may be raw SQL *or* a JSON object.** The simplest form is
@@ -30,7 +30,7 @@ curl -X POST http://127.0.0.1:8081/query --data "SELECT * FROM binary;"
 Wrong (18080 is RPC, not SQL):
 
 ```bash
-curl -X POST http://127.0.0.1:18080/query --data "..."
+curl -X POST http://127.0.0.1:18080/query --data-binary "..."
 ```
 
 ## Endpoints
@@ -241,7 +241,7 @@ Bind to loopback and set `--auth` before exposing the server beyond localhost.
 ghidrasql owns both the SQL server *and* the upstream Java host. Send raw SQL to the proxy:
 
 ```bash
-curl -X POST http://127.0.0.1:8081/query --data "SELECT * FROM binary;"
+curl -X POST http://127.0.0.1:8081/query --data-binary "SELECT * FROM binary;"
 ```
 
 For read-only experiments, add `--readonly` (which implies `--shutdown discard`).

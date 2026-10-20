@@ -47,30 +47,28 @@ from different active programs unless your tag names include the program path.
 
 ## Phase 1 — Pick the Seed Set
 
-The cheapest seed is leaf functions. ghidrasql exposes two leaf-function views:
+Start with native `leaf_funcs`, which finds functions with no outgoing call
+references without decompiling them. It already includes `size`, `end_addr`,
+`namespace`, and `prototype`. The two views `ctree_v_leaf_funcs` and
+`disasm_v_leaf_funcs` are identical `addr, name` aliases over this table, not
+separate decompiler and disassembly heuristics.
 
 ```sql
--- Leaf via decompiler call graph (preferred — uses ctree_v_calls)
-SELECT printf('0x%X', addr) AS addr, name
-FROM ctree_v_leaf_funcs
-ORDER BY name
-LIMIT 50;
-
--- Leaf via disassembly call graph (fallback when decompiler is slow)
-SELECT printf('0x%X', addr) AS addr, name
-FROM disasm_v_leaf_funcs
+SELECT printf('0x%X', addr) AS addr, name, size
+FROM leaf_funcs
 ORDER BY name
 LIMIT 50;
 ```
 
-Filter to non-trivial leaves (some are short stubs):
+Filter to non-trivial leaves (some are short stubs). This still enumerates the
+program's functions and outgoing call references; size filters and `LIMIT`
+reduce returned rows, not the initial native enumeration:
 
 ```sql
-SELECT printf('0x%X', l.addr) AS addr, l.name, f.size
-FROM ctree_v_leaf_funcs l
-JOIN funcs f ON f.addr = l.addr
-WHERE f.size BETWEEN 64 AND 2048
-ORDER BY f.size DESC
+SELECT printf('0x%X', addr) AS addr, name, size
+FROM leaf_funcs
+WHERE size BETWEEN 64 AND 2048
+ORDER BY size DESC
 LIMIT 30;
 ```
 
@@ -78,12 +76,13 @@ Tag the seed set so progress is visible across sessions:
 
 ```sql
 INSERT OR IGNORE INTO function_tags (name, comment)
-VALUES ('progress:seed', 're-source seed set, picked from ctree_v_leaf_funcs');
+VALUES ('progress:seed', 're-source seed set, picked from leaf_funcs');
 
 INSERT INTO function_tag_mappings (func_addr, tag_name)
 SELECT addr, 'progress:seed'
-FROM ctree_v_leaf_funcs
-WHERE addr IN (SELECT addr FROM funcs WHERE size BETWEEN 64 AND 2048)
+FROM leaf_funcs
+WHERE size BETWEEN 64 AND 2048
+ORDER BY size DESC
 LIMIT 30;
 ```
 
@@ -167,8 +166,13 @@ LIMIT 100;
 
 Once you've collected offsets, build the struct via `parse_decls()`:
 
+The typedefs below assume a target with 32-bit `unsigned int` and 16-bit
+`unsigned short`; verify its data organization before declaring those names.
+
 ```sql
-SELECT parse_decls('typedef struct {
+SELECT parse_decls('typedef unsigned int uint32_t;
+typedef unsigned short uint16_t;
+typedef struct {
   uint32_t magic;     // offset 0
   uint32_t flags;     // offset 4
   char     tag[8];    // offset 8

@@ -16,7 +16,7 @@ Manual refresh procedure:
 | `blocks` | virtual | disassembly | 6 | — | Filter by `func_addr` |
 | `bookmarks` | virtual | annotations | 4 | INSERT / UPDATE (`type`, `category`, `comment`) / DELETE | Key: addr + type + category |
 | `breakpoints` | virtual | debugger | 11 | INSERT / UPDATE (`enabled`, `type`, `size`, `condition`, `group`) / DELETE | Key: addr; `flags`, `pass_count`, `loc_type`, `loc_type_name` are read-only |
-| `call_edges` | virtual | xrefs | 7 | — | Raw call edges (src_func_addr/name, call_site, dst_addr, dst_func_addr/name, kind); exact source/destination-function and exact call-site reads are bounded; `call_site IN (...)` performs one exact lookup per value |
+| `call_edges` | virtual | xrefs | 7 | — | Raw call edges (src_func_addr/name, call_site, dst_addr, dst_func_addr/name, kind); exact source/destination-function, raw `dst_addr`, and exact call-site reads are bounded; `call_site IN (...)` performs one exact lookup per value |
 | `cfg_edges` | virtual | disassembly | 4 | — | Control-flow edges; filter by `func_addr` |
 | `comments` | virtual | annotations | 4 | INSERT / UPDATE (`comment`, `repeatable`, `source`) / DELETE | Key: addr + source + repeatable |
 | `constants` | virtual | disassembly | 6 | — | Constant value references |
@@ -131,6 +131,17 @@ INSERT-capable tables (18): `analysis_passes`, `bookmarks`, `breakpoints`,
 
 ## Runtime Notes
 
+- **High addresses (>= 2^63).** Every `addr`-like column holds an address at or
+  above `0x8000000000000000` as a negative INTEGER, and every table returns and
+  orders such rows the way SQLite does: `ORDER BY addr` lists the high half first
+  (`bytes` and `byte_search` walk their windows in that order), including blocks
+  and functions that straddle 2^63. Write those addresses as hex literals or the
+  negative decimal, never as a decimal >= 2^63 (a REAL that matches nothing).
+  `addr >= <high hex>` also includes the low half; the high half alone is
+  `addr BETWEEN <high hex> AND -1`. `byte_search`'s hidden `start_addr` /
+  `end_addr` are unsigned scan bounds. A block's `end_addr` is exclusive and
+  modulo 2^64 (a block through `0xFFFFFFFFFFFFFFFF` reads `end_addr = 0`);
+  `segments` / `memory_blocks` INSERT compare bounds unsigned and refuse a REAL.
 - Analysis control is program data, not a session setting: `program_options`
   writes land in the program (saved by `save_database()` / normal shutdown,
   reverted by `discard_changes()`), and each committed write is the newest

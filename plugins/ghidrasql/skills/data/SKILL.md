@@ -20,7 +20,7 @@ Use this skill when the user asks to:
 - trace data-oriented evidence in a binary
 
 Route to:
-- `xrefs` when string or data references matter (use `string_refs` view)
+- `xrefs` when string or data references matter (use the native `string_refs` table)
 - `analysis` for higher-level suspiciousness or summarization
 - `annotations` if the next step is naming or typing the data
 - `debugger` for byte patches via `UPDATE bytes`
@@ -30,13 +30,13 @@ Route to:
 | Surface | Predicate | Pushdown? | Notes |
 |---|---|---|---|
 | `strings` | any | Indexed | Cheap |
-| `data_items` | any | Indexed | Cheap (sub-second for tens of thousands of rows) |
+| `data_items` | exact `addr = X` or bounded `addr` range | **Yes** | Native defined-data iterator restricted to the window; name/type filters alone scan all defined data |
 | `bytes` | `addr = X` or range | **Yes (streamed window)** | Point/range predicates stream only the window; an unconstrained scan visits every mapped byte |
 | `byte_search` | required `pattern`; optional bounds / result cap | **Yes (lazy pages)** | 32 Ki candidate pages with overlap; SQL `LIMIT` and `max_results` stop future reads |
 | `memory_blocks`, `segments` | any | Indexed | Cheap, small cardinality |
 | `relocations` | any | Indexed | Cheap |
 
-Composition views: `memory_layout`, `memory_hexdump`, `memory_byte_detail`, `memory_byte_items`, `typed_data_items`, `relocation_map`, `string_hotspots`, `string_refs`.
+Composition views: `memory_layout`, `memory_hexdump`, `memory_byte_detail`, `memory_byte_items`, `typed_data_items`, `relocation_map`, `string_hotspots`. `string_refs` is a native table with a bounded function-reference lookup.
 
 ## Do This First
 
@@ -68,6 +68,19 @@ LIMIT 20;
 for cross-page matches, and stops fetching pages once `LIMIT` or `max_results` is met.
 
 ## Common Patterns
+
+Defined data in a bounded address window:
+
+```sql
+SELECT printf('0x%X', addr) AS addr, name, data_type, size, value_repr
+FROM data_items
+WHERE addr BETWEEN 0x401000 AND 0x401100
+ORDER BY addr;
+```
+
+Exact addresses and `BETWEEN`, `>=`, `>`, `<`, `<=` bounds restrict the source
+iterator. Name/type predicates alone, including the global examples below,
+still enumerate all defined data. `LIMIT` alone does not bound that work.
 
 Typed globals (only data items that have a Ghidra-recognised type):
 
@@ -129,7 +142,7 @@ VALUES (<unused_data_addr>, 'dword');
 
 ## String References
 
-Functions that reference a string — use the `string_refs` view, which pre-attributes the function context:
+Functions that reference a string — use the native `string_refs` table, which pre-attributes the function context:
 
 ```sql
 SELECT printf('0x%X', func_addr) AS func, func_name, string_value
@@ -154,6 +167,37 @@ LIMIT 50;
 ```
 
 If this fallback returns rows, route the agent to think of those as imports for fan-in / call-target analysis.
+
+## High Addresses (>= 2^63)
+
+An address at or above `0x8000000000000000` is a **negative INTEGER** in SQL, so
+`ORDER BY addr` lists the high half first and `bytes` / `byte_search` stream it
+first. Write high addresses as hex literals (or the negative decimal), never as a
+decimal >= 2^63 (a REAL that matches nothing), and scope the high half with
+`BETWEEN <high hex> AND -1` -- `addr >= <high hex>` also includes every low
+address:
+
+```sql
+-- Bytes of a kernel-half range, in address order
+SELECT printf('0x%X', addr) AS addr, value, source_kind
+FROM bytes
+WHERE addr BETWEEN 0xFFFFF80000100000 AND 0xFFFFF800001000FF
+ORDER BY addr;
+
+-- Pattern matches in the high half only
+SELECT printf('0x%X', addr) AS addr, hex(matched_bytes) AS bytes
+FROM byte_search
+WHERE pattern = '48 8B ?? 4?' AND addr BETWEEN 0xFFFFF80000000000 AND -1
+ORDER BY addr;
+```
+
+`byte_search`'s `start_addr` / `end_addr` are plain **unsigned** scan bounds (a
+match starts at or after `start_addr` and before `end_addr`); a match must fit
+inside one memory block, which may straddle 2^63. `hex(matched_bytes)` renders
+the bytes as uppercase hex digits, as SQLite's `hex()` does for a BLOB. A block's
+`end_addr` is exclusive and modulo 2^64: the block through `0xFFFFFFFFFFFFFFFF`
+reads `end_addr = 0`, and one straddling 2^63 reads an `end_addr` below its
+`start_addr`; `size` is always the byte count.
 
 ## Critical Rules
 

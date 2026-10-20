@@ -24,7 +24,7 @@ FROM strings
 WHERE content LIKE '%CryptAcquireContext%'
 LIMIT 20;
 
--- Strings used by a specific function (via string_refs view)
+-- Strings used by a specific function (via native string_refs table)
 SELECT s.string_value
 FROM string_refs s
 WHERE s.func_addr = 0x401000;

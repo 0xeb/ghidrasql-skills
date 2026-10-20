@@ -2,6 +2,10 @@
 
 A representative bottom-up struct recovery against a single shared structure.
 
+This example describes a 32-bit pointer layout with 8-bit char and 32-bit int.
+Verify the target's data organization and adapt the offsets and typedefs for
+other layouts before applying the recovered type.
+
 The example may run as a single batched script (`-f script.sql`) or as separate REPL/HTTP statements. Every SQL statement gets fresh, query-scoped materialisation.
 
 ## Setup
@@ -72,7 +76,9 @@ Suppose:
 ## Step 3 — Define the struct
 
 ```sql
-SELECT parse_decls('typedef struct {
+SELECT parse_decls('typedef unsigned int uint32_t;
+typedef unsigned char uint8_t;
+typedef struct {
   uint32_t magic;
   uint32_t flags;
   uint8_t  kind;

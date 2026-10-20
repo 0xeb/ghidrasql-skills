@@ -1,5 +1,18 @@
 # Query Patterns
 
+## Bounded Raw References
+
+```sql
+SELECT * FROM xrefs WHERE from_addr = 0x401030;
+SELECT * FROM xrefs WHERE to_addr = 0x401030;
+SELECT from_addr, to_addr, kind, dst_func_addr
+FROM xref_index WHERE src_func_addr = 0x401030;
+```
+
+The raw point lookups are bounded. `xref_index.src_func_addr` reads references
+from one function body and the function catalog for attribution;
+`xref_index.dst_func_addr` alone still scans all references.
+
 ## Orphan Functions
 
 ```sql
@@ -53,7 +66,7 @@ fan-in over those instead:
 ```sql
 SELECT d.name AS import_name, COUNT(DISTINCT ce.src_func_addr) AS callers
 FROM data_items d
-JOIN callgraph_edges ce ON ce.dst_func_addr = d.addr
+JOIN callgraph_edges ce ON ce.dst_addr = d.addr
 WHERE d.name LIKE 'PTR_%'
 GROUP BY d.name
 ORDER BY callers DESC

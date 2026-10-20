@@ -171,7 +171,7 @@ INSERT INTO apply_type_data  (addr, type_name)             VALUES (0x404000, 'IM
 INSERT INTO apply_type_param (func_addr, ordinal, type_name)  VALUES (0x401200, 0, 'Command *');
 
 -- Apply a local-variable type by local_id (calls set_local_type underneath)
-INSERT INTO apply_type_local (func_addr, local_id, type_name) VALUES (0x401200, 'arg2', 'Result *');
+INSERT INTO apply_type_local (func_addr, local_id, type_name) VALUES (0x401200, '<local_id>', 'Result *');
 ```
 
 UPDATE/DELETE on these views is not implemented — they are write-paths only.
@@ -179,12 +179,14 @@ UPDATE/DELETE on these views is not implemented — they are write-paths only.
 ## parse_decls() Semantics
 
 - Standard C only. No `#include`, no `#define`, no comments-as-pragmas.
-- The live host seeds exact typedef identities for `int8_t`/`uint8_t`,
-  `int16_t`/`uint16_t`, `int32_t`/`uint32_t`, and
-  `int64_t`/`uint64_t`, so these names work without `<stdint.h>`. Names such as
-  `size_t` or `ptrdiff_t` still need to exist in the program type manager or be
-  declared explicitly because preprocessing and headers are intentionally absent.
-- Returns count of newly created types or `-1` on error. **Partial failures are silent** — verify by re-reading `types` after the call.
+- `parse_decls()` does not provide `<stdint.h>` or preseed fixed-width names.
+  Names such as `uint32_t`, `size_t`, and `ptrdiff_t` must already exist in
+  the program type manager or be declared in the input text. For example,
+  `typedef unsigned int uint32_t;` fits a target with 32-bit `unsigned int`;
+  verify the target's data organization. The writable-type resolver creates
+  fixed-width typedef identities on demand for direct type applications, which
+  is a separate path from parsing declarations.
+- Returns the count of newly created types. Text that does not parse fails the statement with a SQL error carrying `[parse_error]: <reason>` (other failures carry their own code, e.g. `[not_loaded]`). The import is **all or nothing**: after an error no type from the text was created, so fix the declaration and re-run the whole text.
 - Re-running `parse_decls()` for an already-imported declaration returns `0`, not an error. It is idempotent for the no-op case.
 
 ```sql
@@ -210,8 +212,10 @@ SELECT name, kind FROM types WHERE name IN ('Command', 'CmdType');
 
 ## Failure and Recovery
 
-- **`parse_decls()` returned 0 but the type didn't appear.** Either the declaration was already imported, or the parser silently rejected it. Re-read `types`; if absent, simplify the declaration (drop forward declarations, qualifiers) and retry.
+- **`parse_decls()` failed with `[parse_error]`.** The text did not parse and nothing was imported. Simplify the declaration (drop anything a preprocessor would handle, and a bare `restrict`, which Ghidra's C parser does not know) and re-run the whole text.
+- **`parse_decls()` returned 0 but the type didn't appear.** The text declared no new type: the declaration was already imported, or it is only a forward declaration. Re-read `types`; if the type is absent, give it a full definition.
 - **`apply_type_param` INSERT raises 'apply_type_param requires func_addr, ordinal, and type_name'.** All three must be non-NULL; `type_name` must be non-empty.
+- **Editing an implicit C++ `this` materializes the signature's auto-parameters.** Direct name/type writes through `UPDATE function_params` or `apply_type_param` convert the function to custom variable storage, preserve its current parameter locations, refetch the editable parameter, and apply the edit in one transaction. Explicit-parameter edits leave dynamic storage alone. A failed edit rolls back the conversion. Review the complete signature and re-read the parameter list and pseudocode afterward: future signature edits now use custom storage. Older hosts that report `Auto-parameter may not be modified` require the whole-prototype workflow (`UPDATE funcs SET prototype = ...`) or a host update.
 - **Array local types apply directly: `UPDATE decomp_lvars SET type = 'wchar_t[128]'` works.** The writable-type resolver handles array (`T[N]`, multi-dimensional `T[N][M]`), pointer, and array-of-pointer (`void *[4]`) declarators. The `apply_type_local` view / `set_local_type()` SQL function remain available for scripted, all-or-nothing application.
 - **Pointer-return signature update fails with `Can't parse name: *fn`.** Ghidra's CParser tokenises `<type> *fn(...)` as a name `*fn` instead of a return-type pointer. Workaround: write the asterisk on the type, not the name — `char* fn(...)`, `void** fn(...)`. Same trap on parameter lists; prefer `T* name` over `T *name` when authoring prototypes.
 - **Applied type over-propagates to other locals.** The decompiler reuses register/stack slots across source-level variables, so applying a type at one site can affect unrelated ones rendered with the same storage. Keep recovered structs on prototypes/parameters; for individual locals, back out to a neutral type (`char *`, `int`) and verify each apply in `pseudocode`.

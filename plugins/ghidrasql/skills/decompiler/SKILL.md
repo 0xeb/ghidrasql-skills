@@ -53,6 +53,9 @@ host extension's `DecompilerService/DecompileFunction` RPC. On success, `text`
 is the unchanged Ghidra `DecompiledFunction.getC()` string; GhidraSQL does not
 insert agent anchors or annotations into it. `func_addr` means the canonical
 function entry point; an interior address does not satisfy the equality filter.
+The same holds for `decomp_lvars`, `decomp_tokens`, `pcode_ops` and
+`pcode_varnodes`: an address inside a function, or one that names no function,
+returns no rows rather than another function's.
 
 Require the native success flags when "exact" means that fallback text is not
 acceptable:
@@ -103,7 +106,7 @@ SELECT ordinal, param_name, param_type FROM function_params WHERE func_addr = 0x
 
 ```sql
 -- inside a -f script:
-SELECT rename_local(0x401000, 'arg0', 'configHandle');
+SELECT rename_local(0x401000, '<local_id>', 'configHandle');
 SELECT text FROM pseudocode WHERE func_addr = 0x401000;
 ```
 
@@ -121,7 +124,7 @@ Read pseudocode:
 SELECT text FROM pseudocode WHERE func_addr = 0x401000;
 ```
 
-Inspect locals (`local_id` is `arg0`, `arg1`, ..., `var_<N>`, `local_<N>` etc., `storage` looks like `Stack[0x4]:4` or a register name):
+Inspect locals (`local_id` is an opaque key such as `local:Stack[-0x18]`; read it here and pass it back unchanged. `storage` looks like `Stack[0x4]:4` or a register name):
 
 ```sql
 SELECT local_id, name, type, storage
@@ -175,7 +178,7 @@ ghidrasql exposes 16 `ctree*` views. **They are not Ghidra's real PcodeAST.** Th
 | `ctree_v_derefs` | instructions where operand contains `[` | Pointer-dereference hits |
 | `ctree_v_calls_in_loops` | ctree_v_calls JOIN loops on EA range | "What gets called inside a loop body?" |
 | `ctree_v_calls_in_ifs` | ctree_v_calls JOIN if_nodes | "What gets called from a conditional branch?" |
-| `ctree_v_leaf_funcs` | funcs LEFT JOIN ctree_v_calls (no callees) | Bottom-up annotation entry points |
+| `ctree_v_leaf_funcs` | Alias over native `leaf_funcs` (addr, name) | Bottom-up annotation entry points without decompilation |
 | `ctree_v_call_chains` | RECURSIVE over ctree_v_calls | Reachability with cycle guard |
 | `ctree_v_returns` | funcs (synthetic return at end_addr) | Return-point markers |
 | `ctree_lvars` | decomp_lvars with derived stable index | Stable per-function variable index for cross-references |

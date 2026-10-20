@@ -102,15 +102,19 @@ fixed. Do not normalize silent reversion into a routine re-apply loop.
 | `blocks`, `cfg_edges` | `WHERE func_addr = X` | Per-function CFG built for every function |
 | `instructions` | `WHERE func_addr = X`, exact `WHERE addr = X`, or a bounded `addr` range | An unconstrained or mnemonic-only query scans every instruction |
 | `instruction_operands` | `WHERE func_addr = X` or exact `WHERE addr = X` | A range or unscoped query scans the whole operand table |
-| `xrefs`, `xref_index` | `WHERE from_addr = X` or `to_addr = X` (post-filter scan) | Cache build over every xref edge |
-| `call_edges`, `callgraph_edges` | exact `WHERE src_func_addr = X`, `dst_func_addr = X`, or `call_site = X`; `call_site IN (...)` is a bounded set of exact lookups | Range/non-key predicates or an unscoped read scan the whole call graph |
-| `callers`, `callees` | exact `WHERE func_addr = X` | Resolved function edges only; unscoped reads scan the whole call graph |
+| `xrefs` | exact `WHERE from_addr = X` or `to_addr = X` | An unscoped read scans every reference; exact points and `IN (...)` use bounded source lookups |
+| `xref_index` | `WHERE src_func_addr = X` | Reads one function's body references plus the attribution catalog; `dst_func_addr` alone still scans every reference |
+| `call_edges`, `callgraph_edges` | exact `WHERE src_func_addr = X`, `dst_func_addr = X`, `dst_addr = X`, or `call_site = X`; `call_site IN (...)` is a bounded set of exact lookups | Range/non-key predicates or an unscoped read scan the whole call graph |
+| `string_refs` | `WHERE func_addr = X` | Reads that function's body references, the string catalog, and one function record; a string-value pattern alone scans program-wide references |
+| `callers`, `callees` | exact `WHERE func_addr = X` | Both resolved and raw/unresolved arms are bounded; unscoped reads scan the whole call graph |
+| `data_items` | exact `addr = X` or bounded `addr` range | Name/type filters or `LIMIT` alone enumerate all defined data |
+| `leaf_funcs` | Native listing, no decompilation | Size/name filters and `LIMIT` still enumerate functions and their outgoing call references |
 | `bytes` | `addr = X` or range (streamed window) | Streams every mapped byte — bounded memory, but time proportional to the whole image |
 | `comments` | exact `addr = X` | A range or unscoped query scans the whole comment table |
 
-`pseudocode`/`decomp_lvars`/`blocks`/`cfg_edges`/`instructions`/`instruction_operands` *push* the function filter (`func_addr`) into the source — without it, you trigger work proportional to the whole program. For `pseudocode` and `decomp_lvars`, exact `func_name = ...` is also pushed down. `instructions` pushes exact addresses and bounded address ranges; `instruction_operands` pushes exact addresses. Exact `src_func_addr`, `dst_func_addr`, and `call_site` equality pushes through `call_edges` and `callgraph_edges`; SQLite evaluates `call_site IN (...)` as one exact lookup per value. Exact `func_addr` equality pushes through the resolved-function `callers` and `callees` views. Keep those predicates visible rather than forcing a materialized wrapper. Use `disasm_calls` only when unresolved/raw call targets are required. A mnemonic-only instruction predicate remains a full scan. `xrefs` remain post-filter scans. `comments` pushes an exact address, but a range is a post-filter scan. `bytes` is a streaming windowed generator: a point (`addr =`) or range predicate streams only the requested window, while an unconstrained scan streams the whole image (bounded memory, but time proportional to every mapped byte). When the question is function-scoped, prefer the narrow entry-point views (`callers`, `callees`, `disasm_blocks`, `function_calls`, `string_refs`, `callgraph_edges`) over raw tables.
+`pseudocode`/`decomp_lvars`/`blocks`/`cfg_edges`/`instructions`/`instruction_operands` *push* the function filter (`func_addr`) into the source — without it, you trigger work proportional to the whole program. For `pseudocode` and `decomp_lvars`, exact `func_name = ...` is also pushed down. `instructions` pushes exact addresses and bounded address ranges; `instruction_operands` pushes exact addresses. Exact `src_func_addr`, `dst_func_addr`, and `call_site` equality pushes through `call_edges` and `callgraph_edges`; SQLite evaluates `call_site IN (...)` as one exact lookup per value. Exact `func_addr` equality bounds both arms of `callers` and `callees`, including raw/unresolved destinations. Exact `dst_addr` on `callgraph_edges` also bounds incoming calls to a raw target. Keep those predicates visible rather than forcing a materialized wrapper. `disasm_calls` is another call-site view. A mnemonic-only instruction predicate remains a full scan. `xrefs` pushes exact `from_addr` and `to_addr` lookups; `xref_index` pushes `src_func_addr` references but still reads the function catalog for attribution. `comments` pushes an exact address, but a range is a post-filter scan. `bytes` is a streaming windowed generator: a point (`addr =`) or range predicate streams only the requested window, while an unconstrained scan streams the whole image (bounded memory, but time proportional to every mapped byte). When the question is function-scoped, prefer the narrow entry-point views (`callers`, `callees`, `disasm_blocks`, `function_calls`, `string_refs`, `callgraph_edges`) over raw tables.
 
-See [references/cost-model.md](references/cost-model.md) for the full table with file:line citations.
+See [references/cost-model.md](references/cost-model.md) for the full table and materialization details.
 
 ### 5. Failure Recovery
 
@@ -121,12 +125,12 @@ See [references/cost-model.md](references/cost-model.md) for the full table with
 | Import analysis takes far too long on a large binary | Re-import with `--analyzers-off '<pattern>,...'` for analyzers that do not apply (e.g. `Objective-C` on a pure-Swift binary), or tune an existing program with `UPDATE program_options` and `INSERT INTO analysis_passes(mode) VALUES ('all')` — see the `analysis` skill |
 | Imported PE's external imports show as ordinals, or library symbols unresolved | Imports skip loading external system libraries by default. Re-import with `--load-libraries` (or `POST /project/import {"load_libraries": true}`) to load/link kernel32/CRT (slower) |
 | Need to see every program in a project | Run `ghidrasql ... --list-project-programs`, or query `SELECT path,name FROM project_programs ORDER BY path;` |
-| `--url` rejected with "mutually exclusive" | `unset GHIDRA_INSTALL_DIR` (or `env -u GHIDRA_INSTALL_DIR ghidrasql --url ...`) and retry |
+| `--url` rejected with "mutually exclusive" | Pass either explicit `--url` or explicit `--ghidra`, never both. `GHIDRA_INSTALL_DIR` is only a fallback when neither connection flag is present, so that environment variable does not conflict with `--url` |
 | `analyzeHeadless` never prints `LIBGHIDRA_HEADLESS_READY` | Check the log for an exception or unsupported binary format. CLI-spawned hosts now bind an **auto (ephemeral) RPC port**, so several instances no longer collide there; the SQL HTTP port (default 8081) can still conflict. Pass `--rpc-port N` only if you need to pin the RPC port |
 | Stale `*.lock` / `*.lock~` after force-kill | Confirm `java.exe` is gone, then delete both lock files |
 | GUI host stalls under concurrent decompiler reads | Overlapping requests against `pseudocode`/`decomp_lvars`/`decomp_comments` can deadlock the host on a fair `ReentrantReadWriteLock`. Workaround: serialise decompiler-backed queries against the same host; do not run two ghidrasql clients hitting decompiler tables in parallel |
 | Query returns stale rows after a write or external edit | Check `SELECT program_revision()` and re-read the exact row. SQL materialisation is destroyed at statement close; continued disagreement points to the source/decompiler or an unapplied mutation. Use `refresh_database()` only to request an explicit source reload. |
-| Host hangs after a wide `comments` range query | `getComments()` over wide ranges can hang the host. Use exact-addr `WHERE addr = X` instead of range scans |
+| A wide `comments` range query is unexpectedly expensive | Ranges remain SQL post-filters over a full comment-address scan. Use exact `WHERE addr = X` for bounded reads |
 | `/query` runs far longer than expected while `/health` still answers | First send `curl -X POST -d '' http://127.0.0.1:<sql-port>/cancel`. This interrupts SQLite and forwards cancellation to the active LibGhidraHost RPC. A read may return accumulated rows with `partial:true` plus a cancellation warning; a zero-row read or mutation returns an error. Confirm `/health/deep` returns to zero active RPCs, then reuse the service. If an older or mismatched host cannot accept cancellation, the endpoint returns 502; attach a fresh `ghidrasql --url http://127.0.0.1:<rpc-port>` process and save pending state before stopping the orphaned tree. |
 | Individual RPC wedges (e.g. a pathological signature parse) tie up the worker | Lower the per-RPC timeout via `--rpc-timeout-ms <N>` (default 0 → libghidra's 120 s). Wedged calls fail with a timeout error and the worker frees up; observable via `/health/deep` |
 | Local rename / type apply over-propagates through reused decompiler temporaries | The decompiler shares storage between source-level variables that happen to use the same register/stack slot, so `apply_type_local` (or a direct `decomp_lvars` UPDATE) on one site can change unrelated locals. Mitigation: back the local out to a neutral type (e.g. `char *`) and keep the recovered struct on prototypes; verify in `pseudocode` after each edit |
@@ -137,6 +141,17 @@ See [references/cost-model.md](references/cost-model.md) for the full table with
 - **Selection** — decide *whether and how much* to surface from user intent. Answer questions directly ("biggest is `main`, 135 bytes"); show supporting rows only when they help the user verify; don't dump full tables unprompted; never surface data fetched only as an intermediate reasoning step.
 - **Fidelity** — when you *do* present code/data, show the real artifact (decompilation, actual rows), never a paraphrase.
 - **Mechanics** — the HTTP `/query` response is a JSON envelope (`{success, results:[{columns,rows,...}]}`). Consume it directly and render in your reply. Do **not** pipe responses through `python`/`jq` to pre-render a table — that discards the `success`/`elapsed_ms`/`error` fields and makes you reason over a lossy view. The CLI (`-q`/`-f`) already prints a table. Reserve `jq`/`python` for extracting a value to feed a later query. (For direct terminal/pipe use the server can emit `?format=text|csv|tsv`; as an agent, consume `json`.)
+
+### 7. High Addresses (>= 2^63)
+
+Addresses are SQLite INTEGERs (signed 64-bit), so one at or above
+`0x8000000000000000` (kernel images: `0xFFFFF800...`, `0xFFFFFFFF8...`) is a
+**negative** INTEGER and `ORDER BY addr` lists the high half first. `hex(addr)` and
+`printf('0x%X', addr)` print the unsigned form. Write such an address as a hex
+literal (`0xFFFFF80000100000`) or the negative decimal, never as a decimal
+>= 2^63 (SQLite makes that a REAL, which matches nothing). `addr >= <high hex>`
+also includes every low address; the high half alone is
+`addr BETWEEN <high hex> AND -1`. Details: the `disassembly` and `data` skills.
 
 ## Pre-flight
 

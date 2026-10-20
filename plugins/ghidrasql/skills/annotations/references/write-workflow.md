@@ -16,9 +16,9 @@ Batch the writes:
 
 ```sql
 UPDATE funcs SET name = 'parseConfig' WHERE addr = 0x4011F0;
-UPDATE funcs SET prototype = 'bool parseConfig(const char *path, Config *out)' WHERE addr = 0x4011F0;
+UPDATE funcs SET prototype = 'bool parseConfig(const char *path, void *out)' WHERE addr = 0x4011F0;
 UPDATE function_params SET param_name = 'path' WHERE func_addr = 0x4011F0 AND ordinal = 0;
-SELECT rename_local(0x4011F0, 'arg2', 'configFile');
+SELECT rename_local(0x4011F0, '<local_id>', 'configFile');
 INSERT INTO comments (addr, comment, source) VALUES (0x4011F0, 'Parses config file.', 'plate');
 ```
 
@@ -43,7 +43,7 @@ Three view-shaped helpers for type application. All use INSTEAD OF INSERT trigge
 ```sql
 INSERT INTO apply_type_data  (addr, type_name)              VALUES (0x404000, 'IMAGE_DOS_HEADER');
 INSERT INTO apply_type_param (func_addr, ordinal, type_name)   VALUES (0x4011F0, 0, 'const char *');
-INSERT INTO apply_type_local (func_addr, local_id, type_name)  VALUES (0x4011F0, 'arg2', 'FILE *');
+INSERT INTO apply_type_local (func_addr, local_id, type_name)  VALUES (0x4011F0, '<local_id>', 'FILE *');
 ```
 
 Each `INSERT` aborts (RAISE) if a required column is missing. UPDATE/DELETE on these views is not implemented.

@@ -51,7 +51,7 @@ There is no SQL `shutdown(...)` function.
 | Table | UPDATE columns | INSERT | DELETE |
 |---|---|---|---|
 | `funcs` | `name`, `prototype` | – | – |
-| `names` | `name` | yes | yes |
+| `names` | `name` (not external) | yes | yes (not external) |
 | `comments` | `comment`, `repeatable`, `source` | yes | yes |
 | `data_items` | `name`, `data_type` | yes | yes |
 | `bookmarks` | `type`, `category`, `comment` | yes | yes |
@@ -74,6 +74,12 @@ Type tables (`types`, `type_members`, `type_enums`, `type_enum_members`, `type_u
 
 INSERT-only views: `apply_type_data`, `apply_type_param`, `apply_type_local` — INSTEAD OF INSERT triggers that wrap the underlying type write.
 
+Direct type/name edits of implicit C++ `this` parameters convert the function
+to custom variable storage and refetch the parameter before editing it. The
+conversion and edit share one transaction; a failed edit rolls back both.
+Review the storage consequences in the `types` skill and verify the entire
+signature afterward. Explicit-parameter edits retain dynamic storage.
+
 ## Canonical Mutation Surfaces
 
 Function rename and signature:
@@ -81,9 +87,11 @@ Function rename and signature:
 ```sql
 UPDATE funcs
 SET name = 'parseConfig',
-    prototype = 'bool parseConfig(const char *path, Config *out)'
+    prototype = 'bool parseConfig(const char *path, void *out)'
 WHERE addr = 0x4011F0;
 ```
+
+Type qualifiers (`const`, `volatile`, `__restrict`) are accepted and dropped, as Ghidra's C parser drops them: Ghidra data types carry no qualifiers, so the prototype above reads back as `bool parseConfig(char * path, void * out)`. A bare `restrict` is a parse error. Replace `void *` with the recovered output type after importing its declaration.
 
 Parameter rename or type:
 
@@ -114,7 +122,7 @@ Apply a type via the dedicated view (compositional — works even when the agent
 ```sql
 INSERT INTO apply_type_data  (addr, type_name)               VALUES (0x404000, 'IMAGE_DOS_HEADER');
 INSERT INTO apply_type_param (func_addr, ordinal, type_name)    VALUES (0x4011F0, 0, 'const char *');
-INSERT INTO apply_type_local (func_addr, local_id, type_name)   VALUES (0x4011F0, 'arg2', 'FILE *');
+INSERT INTO apply_type_local (func_addr, local_id, type_name)   VALUES (0x4011F0, '<local_id>', 'FILE *');
 ```
 
 Comment insertion (the `source` column controls the comment kind: `'plate'`, `'pre'`, `'post'`, `'eol'`, `'repeatable'`):
@@ -149,10 +157,13 @@ Tag deletion cascades through both tables: `DELETE FROM function_tags WHERE name
 
 ## Gotchas
 
+- **`INSERT INTO names` adds a label.** It never renames: the address keeps its symbols, and the new label is primary only when the address had none. The same name already at that address fails with `duplicate_name`. Ghidra's one exception: on a function that still has its default `FUN_...` name, the label becomes the function's name. To rename an existing symbol, `UPDATE names`.
+- **`rename_local()` errors carry their code.** A failed `rename_local()` is a SQL error reading `rename_local: RenameFunctionLocal failed [<code>]: <reason>` (`not_found` for an unknown `local_id`), not a `0`.
+- **`names` renames name one symbol.** `UPDATE names SET name = ...` renames exactly the row's symbol (its `addr` and current `name`), so a secondary label (`is_primary = 0`) is renamed without touching the primary symbol at that address. An external symbol (`is_external = 1`) cannot be renamed or deleted through `names`; its `addr` is an offset in Ghidra's EXTERNAL space, not a memory address.
 - **`signatures` is read-mostly.** Only `name` and `prototype` are writable — `UPDATE signatures SET name = ...` renames the owning function (function rows only; rejected for other owners), equivalent to `UPDATE funcs SET name = ...`. To change the calling convention, write a full prototype string into either `funcs.prototype` or `signatures.prototype`.
-- **`__cdecl` in a prototype string can fail with a vague diagnostic.** If `set_function_signature at 0xN` errors without a parse detail, drop the calling-convention prefix and retry — the signature without `__cdecl` typically applies cleanly.
+- **`__cdecl` in a prototype string can fail to parse.** If `UPDATE funcs SET prototype = ...` fails with `[parse_error]` on a prototype that carries a calling-convention prefix, drop the prefix and retry — the signature without `__cdecl` typically applies cleanly.
 - **Renaming an array-typed local via `UPDATE decomp_lvars SET name = ...` works.** The writable-type resolver handles array declarators, so re-applying an array type (e.g. `wchar_t[128]`) while the rename commits no longer fails with "unable to resolve writable data type". `SELECT rename_local(0x4011F0, '<local_id>', 'configFile');` remains available as a direct, type-agnostic RPC alternative.
-- **Unsigned C type aliases (`uint8_t`/`uint16_t`/`uint32_t`/`unsigned`/`unsigned int`)** are mis-mapped in older builds of `parse_decls()`. Current builds resolve them correctly; if you hit a width mismatch, suspect an outdated build.
+- **Fixed-width names need declarations in `parse_decls()`.** Direct type writes resolve names such as `uint8_t` and `uint32_t` on demand, but the C parser requires those typedefs to exist in the program or in the input text. Declare the intended widths before using them and verify the resulting member types and sizes.
 - **Materialisation is query scoped.** A following SQL statement always reads the live source again, including inside `-f` scripts and multi-statement REPL input. No cache invalidation step is required after a write.
 - **Pointer-return signature parser is whitespace-sensitive.** Ghidra's CParser tokenises `<type> *fn(...)` as a name `*fn` rather than a return type. Use `<type>* fn(...)` form when authoring prototypes — `char* foo`, `void** bar`, `int* baz`. Same trap applies to multi-statement parameter lists. Verify the apply landed by re-reading `funcs.prototype` or `function_params`.
 - **Type apply can over-propagate through reused decompiler temporaries.** Ghidra shares storage between source-level variables that happen to use the same register/stack slot. Applying a type via `apply_type_local` (or a direct UPDATE on `decomp_lvars`) at one site can change unrelated variables. Mitigation: keep the recovered type on prototypes/parameters, back the local out to a neutral type (`char *`, `int`) at the questionable site, and verify each step in `pseudocode` before continuing.
@@ -171,6 +182,7 @@ Name-scoped `decomp_lvars` reads are useful for discovery, but writes should sti
 
 ## Failure and Recovery
 
+- **A write failed.** A write either takes effect or fails the statement; it never succeeds without an effect. The error reads `<statement> failed at <addr>: <Operation> failed [<code>]: <reason>`. Act on the code: `not_found` — re-read the target table and use the exact `addr` / `func_addr` / `local_id` / `ordinal` / `type_id` it returns; `unmapped_address` — the address is outside every memory block (check `segments`); `duplicate_name` — pick another name; `unknown_type` — create or `parse_decls()` the named type first; `parse_error` — fix the prototype or declaration (nothing was applied); `invalid_argument` — the value or target kind is wrong for this write; `not_loaded` — open a program first; `not_supported` — the connected backend lacks this write.
 - **Mutation did not show up:** query the exact target table again, re-read `pseudocode`, and verify you used the canonical `local_id` / `ordinal` / `addr`. Because rows never persist past a statement, continued stale output points to the underlying source/decompiler or an unapplied mutation—not a SQL cache.
 - **Multiple changes needed:** put them in one script and verify each affected
   target. Let normal managed shutdown save once, with periodic checkpoints only
