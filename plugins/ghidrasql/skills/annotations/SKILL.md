@@ -194,3 +194,23 @@ Name-scoped `decomp_lvars` reads are useful for discovery, but writes should sti
 ## Additional Resources
 
 - Write workflow and supported surfaces: [references/write-workflow.md](references/write-workflow.md)
+
+## Guarded function rename completion
+
+For source-guarded bound writes, require statement.extensions.v1 and native
+functions.rename.receipt.v1 before relying on a strong acknowledgment. Inspect
+the originating statement extensions["ghidrasql.mutation_receipts.v1"].receipts,
+even when a later row caused the SQL statement to fail. Canonical name comes
+from the protected native response. effect_source_context is an opaque historical
+after-write context with independent transaction completion; it does not claim
+latest current state. Before adopting a later row, fence exact effect context
+and primary_symbols native_symbol_id. Do not read the old address under a newer
+context and silently adopt a replacement. Symbol IDs can be reused by history.
+
+Only positive functions.rename.entry_set.v1 supplies entry_set_transition for
+verified normal ProgramDB guarded rename. expected_source_context E and effect
+R are producer-owned opaque endpoints. Entry correspondence requires freshly
+fenced current==R and independent committed success; it preserves entry keys,
+not filtered membership/order/rank or arbitrary revisions. Preserve subsequent
+user intent independently of the edited row. Generic query sets remain same-index
+only. Missing capabilities or fields must not be treated as stronger support.

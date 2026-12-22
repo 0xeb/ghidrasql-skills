@@ -22,10 +22,12 @@ Route to:
 - `types` for `parse_decls()` and signature-related work
 - `annotations` for full mutation loops
 - `grep` for full-text search functions (`search_*`)
+- `look` for `get_ui_context_json()` live Ghidra GUI inspection
+- `deep-links` for `ghidra_open_link(uri)` and `ghidrasql://` link generation
 
-## Catalog (21 functions)
+## Catalog (23 functions)
 
-ghidrasql registers **21 distinct names, 22 entries** (`search_snippet` registers at arity 2 *and* 3). 18 are general-purpose helpers; 3 are cache-control helpers.
+ghidrasql registers **23 distinct names, 24 entries** (`search_snippet` registers at arity 2 *and* 3). 20 are general-purpose helpers; 3 are cache-control helpers.
 
 There is **no** `shutdown(...)` function — set the exit policy at launch via `--shutdown` and trigger the stop with `POST /shutdown`. There is deliberately no redundant `decompile(...)` SQL helper: an exact-address lookup on `pseudocode` is the pushdown operation. Use `SELECT text FROM pseudocode WHERE func_addr = ... AND completed = 1 AND is_fallback = 0`; use `refresh_database()` only when the underlying source needs an explicit reload.
 
@@ -79,6 +81,19 @@ SELECT rebuild_strings();                                    -- refresh string t
 SELECT save_database();                                      -- optional explicit checkpoint
 SELECT discard_changes();                                    -- roll back pending mutations
 SELECT refresh_database();                                   -- explicitly reload the source
+```
+
+### Live GUI context and deep links
+
+```sql
+SELECT get_ui_context_json();                                -- GUI snapshot JSON ({available:false} in headless)
+```
+
+```sql
+-- Navigate a connected GUI (in headless mode, enable the gate first only when asked):
+UPDATE runtime_settings SET value = '1' WHERE key = 'enable_deep_link_navigation';
+SELECT ghidra_open_link(dl.uri) FROM deep_links dl
+WHERE dl.resource = 'functions' AND dl.addr = 0x401000 AND dl.valid = 1;
 ```
 
 ### Compatibility cache helpers

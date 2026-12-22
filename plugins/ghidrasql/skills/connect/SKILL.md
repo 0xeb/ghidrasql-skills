@@ -27,6 +27,7 @@ Once `binary` and `funcs > 0` come back, route by user intent:
 
 | Intent | Skill | First query |
 |---|---|---|
+| find a running Ghidra GUI (`LibGhidraHost`) | `connect` | `ghidrasql instances --format json` (or `SELECT pid, url, project_name, program_path, self FROM ghidra_instances;`) |
 | triage / "what does this binary do?" | `analysis` | `SELECT * FROM binary; SELECT name, size FROM funcs ORDER BY size DESC LIMIT 20;` |
 | disassembly / blocks / CFG | `disassembly` | `SELECT start_addr, end_addr FROM blocks WHERE func_addr = 0xX;` |
 | callers / callees / call graph / xrefs | `xrefs` | `SELECT * FROM callgraph_edges WHERE src_func_addr = 0xX;` |
@@ -41,6 +42,8 @@ Once `binary` and `funcs > 0` come back, route by user intent:
 | recursive bottom-up source recovery | `re-source` | starts with leaf callees and iterates |
 | tune Ghidra analyzers / re-run analysis | `analysis` | `SELECT option_key, option_value FROM program_options WHERE option_scope = 'Analyzers' AND settable = 1;` |
 | runtime knobs / query timeout | `connect` | `SELECT key, value FROM runtime_settings; UPDATE runtime_settings SET value='5000' WHERE key='query_timeout_ms';` |
+| live Ghidra GUI view / cursor / selection | `look` | `SELECT get_ui_context_json();` |
+| clickable `ghidrasql://` links / GUI jump | `deep-links` | `SELECT uri FROM deep_links WHERE resource = 'functions' AND addr = 0xX;` |
 | SQL helper lookup | `functions` | reference catalog (no warm-start) |
 
 ## Global Contracts
@@ -59,7 +62,7 @@ SELECT func_addr, local_id, name, type FROM decomp_lvars WHERE func_name = 'main
 
 ### 2. Anti-Guessing
 
-Use `.tables`, `.schema <table>`, and `PRAGMA table_xinfo(<table>)` before issuing uncertain queries. ghidrasql exposes 65 public virtual tables, 81 views, and 21 SQL functions — when a query fails, introspect first, then retry.
+Use `.tables`, `.schema <table>`, and `PRAGMA table_xinfo(<table>)` before issuing uncertain queries. ghidrasql exposes 115 public virtual tables, 78 views, and 23 SQL functions — when a query fails, introspect first, then retry.
 
 ```sql
 SELECT type, name, ncol FROM pragma_table_list WHERE schema='main';
@@ -109,10 +112,10 @@ fixed. Do not normalize silent reversion into a routine re-apply loop.
 | `callers`, `callees` | exact `WHERE func_addr = X` | Both resolved and raw/unresolved arms are bounded; unscoped reads scan the whole call graph |
 | `data_items` | exact `addr = X` or bounded `addr` range | Name/type filters or `LIMIT` alone enumerate all defined data |
 | `leaf_funcs` | Native listing, no decompilation | Size/name filters and `LIMIT` still enumerate functions and their outgoing call references |
-| `bytes` | `addr = X` or range (streamed window) | Streams every mapped byte — bounded memory, but time proportional to the whole image |
+| `bytes` | `addr = X` or range | Byte values are paged; initialization loads the function catalog and window attribution. An unconstrained window initializes image-wide attribution. |
 | `comments` | exact `addr = X` | A range or unscoped query scans the whole comment table |
 
-`pseudocode`/`decomp_lvars`/`blocks`/`cfg_edges`/`instructions`/`instruction_operands` *push* the function filter (`func_addr`) into the source — without it, you trigger work proportional to the whole program. For `pseudocode` and `decomp_lvars`, exact `func_name = ...` is also pushed down. `instructions` pushes exact addresses and bounded address ranges; `instruction_operands` pushes exact addresses. Exact `src_func_addr`, `dst_func_addr`, and `call_site` equality pushes through `call_edges` and `callgraph_edges`; SQLite evaluates `call_site IN (...)` as one exact lookup per value. Exact `func_addr` equality bounds both arms of `callers` and `callees`, including raw/unresolved destinations. Exact `dst_addr` on `callgraph_edges` also bounds incoming calls to a raw target. Keep those predicates visible rather than forcing a materialized wrapper. `disasm_calls` is another call-site view. A mnemonic-only instruction predicate remains a full scan. `xrefs` pushes exact `from_addr` and `to_addr` lookups; `xref_index` pushes `src_func_addr` references but still reads the function catalog for attribution. `comments` pushes an exact address, but a range is a post-filter scan. `bytes` is a streaming windowed generator: a point (`addr =`) or range predicate streams only the requested window, while an unconstrained scan streams the whole image (bounded memory, but time proportional to every mapped byte). When the question is function-scoped, prefer the narrow entry-point views (`callers`, `callees`, `disasm_blocks`, `function_calls`, `string_refs`, `callgraph_edges`) over raw tables.
+`pseudocode`/`decomp_lvars`/`blocks`/`cfg_edges`/`instructions`/`instruction_operands` *push* the function filter (`func_addr`) into the source — without it, you trigger work proportional to the whole program. For `pseudocode` and `decomp_lvars`, exact `func_name = ...` is also pushed down. `instructions` pushes exact addresses and bounded address ranges; `instruction_operands` pushes exact addresses. Exact `src_func_addr`, `dst_func_addr`, and `call_site` equality pushes through `call_edges` and `callgraph_edges`; SQLite evaluates `call_site IN (...)` as one exact lookup per value. Exact `func_addr` equality bounds both arms of `callers` and `callees`, including raw/unresolved destinations. Exact `dst_addr` on `callgraph_edges` also bounds incoming calls to a raw target. Keep those predicates visible rather than forcing a materialized wrapper. `disasm_calls` is another call-site view. A mnemonic-only instruction predicate remains a full scan. `xrefs` pushes exact `from_addr` and `to_addr` lookups; `xref_index` pushes `src_func_addr` references but still reads the function catalog for attribution. `comments` pushes an exact address, but a range is a post-filter scan. Instruction and operand pushdown narrows data rows, but both still load the full function catalog for attribution, even when its columns are omitted. Exact `func_name` lookup also enumerates functions before decompilation. `bytes` pages byte values, but initializes the full function catalog and window attribution items before yielding; neither a small projection nor `LIMIT` caps that initialization. When the question is function-scoped, prefer the narrow entry-point views (`callers`, `callees`, `disasm_blocks`, `function_calls`, `string_refs`, `callgraph_edges`) over raw tables.
 
 See [references/cost-model.md](references/cost-model.md) for the full table and materialization details.
 
@@ -141,8 +144,16 @@ See [references/cost-model.md](references/cost-model.md) for the full table and 
 - **Selection** — decide *whether and how much* to surface from user intent. Answer questions directly ("biggest is `main`, 135 bytes"); show supporting rows only when they help the user verify; don't dump full tables unprompted; never surface data fetched only as an intermediate reasoning step.
 - **Fidelity** — when you *do* present code/data, show the real artifact (decompilation, actual rows), never a paraphrase.
 - **Mechanics** — the HTTP `/query` response is a JSON envelope (`{success, results:[{columns,rows,...}]}`). Consume it directly and render in your reply. Do **not** pipe responses through `python`/`jq` to pre-render a table — that discards the `success`/`elapsed_ms`/`error` fields and makes you reason over a lossy view. The CLI (`-q`/`-f`) already prints a table. Reserve `jq`/`python` for extracting a value to feed a later query. (For direct terminal/pipe use the server can emit `?format=text|csv|tsv`; as an agent, consume `json`.)
+- **Links** — only for a **GUI-connected** target (`SELECT get_ui_context_json();` reports `available: true`), make the functions, strings, and types you name clickable. Known fully headless targets (including background `--ghidra` CLI/HTTP/MCP servers you launched) get plain names and addresses: do not query `deep_links`, emit `ghidrasql://` links, probe navigation, enable its gate, or remark on omitting links. For GUI-connected targets: generate each link with `deep_links` (`functions` → `view='decompiler'`, other addresses → `view='disasm'`, `types` → `view='types'`) and render `[exact_name](uri)` outside any code block (see the `deep-links` skill). Never hand-build a `ghidrasql://` string.
 
-### 7. High Addresses (>= 2^63)
+### 7. Screen Context Routing (`look`)
+
+For prompts like "what am I looking at?", "what's selected?", "what is on the screen?", "look at what I'm doing", or references to "this"/"here"/"current"/"that", route to the dedicated `look` skill (`SELECT get_ui_context_json();`).
+
+- `get_ui_context_json()` returns `available: true` only when attached to a live Ghidra GUI `LibGhidraHostPlugin`, and a stable `{"available":false,...}` envelope in headless/offline mode (never an error or NULL).
+- Record GUI vs headless mode per target once — HTTP/MCP transport alone does not imply a GUI. Re-evaluate only when the target changes or the user asks to open a GUI.
+
+### 8. High Addresses (>= 2^63)
 
 Addresses are SQLite INTEGERs (signed 64-bit), so one at or above
 `0x8000000000000000` (kernel images: `0xFFFFF800...`, `0xFFFFFFFF8...`) is a
@@ -155,7 +166,23 @@ also includes every low address; the high half alone is
 
 ## Pre-flight
 
-If `GHIDRA_INSTALL_DIR` is set in the environment, the CLI auto-fills `--ghidra` from it and rejects `--url` as conflicting. For any `--url`-mode invocation either prefix with `unset GHIDRA_INSTALL_DIR;` or use `env -u GHIDRA_INSTALL_DIR ghidrasql --url ...`.
+`GHIDRA_INSTALL_DIR` supplies the distribution only when neither `--ghidra` nor `--url` is given. An explicit `--url` remains pure connect mode.
+
+## Find a Running Ghidra GUI (`ghidrasql instances`)
+
+Before asking for a URL or launching a headless session, check if the user already has a Ghidra GUI running `LibGhidraHostPlugin`:
+
+```bash
+ghidrasql instances --format json
+```
+
+From an existing SQL session:
+
+```sql
+SELECT pid, url, project_name, program_path, self FROM ghidra_instances;
+```
+
+Attach directly to a discovered GUI endpoint with `--url http://127.0.0.1:<port>`. If none is listed, use a pasted `--url`, launch `--gui`, or spawn headless (`--ghidra`).
 
 ## Do This First
 
@@ -166,7 +193,7 @@ ghidrasql --url http://127.0.0.1:18080 -q "SELECT * FROM binary;"
 ghidrasql --url http://127.0.0.1:18080 -q "SELECT COUNT(*) AS n FROM funcs;"
 ```
 
-Treat `funcs > 0` as the real "program is bound" signal. `binary.program_name` may legitimately read `"active-program"` (host placeholder) — that alone is not a failure.
+Treat `funcs > 0` as the real "program is bound" signal. The `program_name` row in `binary` (`WHERE key = 'program_name'`) may legitimately read `"active-program"` (host placeholder) — that alone is not a failure.
 
 ## Connection Modes
 
@@ -179,6 +206,29 @@ ghidrasql --url http://127.0.0.1:18080                 # REPL
 ghidrasql --url http://127.0.0.1:18080 -q "<sql>"      # one-shot
 ghidrasql --url http://127.0.0.1:18080 -f script.sql   # script
 ```
+
+### Open an existing project in the GUI (`--gui`)
+
+```bash
+ghidrasql --gui --ghidra "$GHIDRA_INSTALL_DIR" \
+  --project /work/projects --project-name demo --program /target.exe \
+  --format json -q "SELECT name, addr FROM funcs LIMIT 10"
+```
+
+The selected distribution needs the current LibGhidraHost extension installed.
+`--gui` activates the host automatically and waits for verified GUI mode and the
+selected program. Startup diagnostics and the actual RPC URL go to stderr.
+Without an action it enters the normal REPL; `-f`, `--http`, and `--mcp` also work.
+The GUI and RPC endpoint survive ghidrasql exit. Queries follow the active GUI tab.
+
+Require an existing project and exactly one initial `--program`. Do not combine
+GUI launch with `--url`, `--binary`, `--fresh`, analysis options, or headless
+passthrough arguments. `--readonly` rejects SQL program mutations, including mutating scalar helpers and save/discard, while reads and runtime controls remain available. `--shutdown`,
+`--auto-save`, and `--keep-host` are rejected: save/discard and GUI shutdown
+remain under the user's control. Port `0` is automatic; `--rpc-port N` pins it.
+Analysis continues normally after readiness. If startup fails, use its phase and
+log path to resolve the GUI, project, plugin, display, or bind error; unfinished
+automatic host activation is cancelled without closing Ghidra.
 
 ### Spawn a headless host against a project (`--ghidra`)
 
@@ -361,7 +411,7 @@ These exist in adjacent tooling (idasql) but are explicit non-features here:
 
 - **No LocalClient transport.** ghidrasql talks only to LibGhidraHost over HTTP+protobuf. There is no offline-decompiler SQL path.
 - **No `idapython()` analog.** Java-side scripting is not exposed through ghidrasql.
-- **No `ui-context()` function.** The GUI plugin does not export selection / widget / cursor state.
+- **No `get_ui_context_json()` (no `look` skill).** The GUI plugin does not export selection / widget / cursor state.
 - **No `shutdown()` SQL function.** Exit policy is fixed at launch (`--shutdown save|discard|none`); trigger the actual stop with `POST /shutdown`.
 - **No `decompile` SQL helper.** Use `pseudocode` for full-function text. Each SQL statement gets fresh query-scoped materialisation, including statements inside a batch.
 

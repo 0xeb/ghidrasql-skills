@@ -50,10 +50,13 @@ LIMIT 20;
 
 ## Imports by Fan-In
 
+A call through an import targets the import's slot, `imports.addr`, as
+`dst_addr` (`dst_func_addr` is 0: an import is in no function of the program).
+
 ```sql
 SELECT dst_func_name AS import_name, COUNT(DISTINCT src_func_addr) AS callers
 FROM callgraph_edges
-WHERE dst_func_addr IN (SELECT addr FROM imports)
+WHERE dst_addr IN (SELECT addr FROM imports WHERE addr != 0)
 GROUP BY dst_func_name
 ORDER BY callers DESC
 LIMIT 20;
@@ -198,3 +201,23 @@ LIMIT 30;
 - Use `xref_index` when the query needs `src_func_addr` or `dst_func_addr`; it is the pre-attributed xref surface.
 - Aggregate in a CTE and join once instead of using correlated `COUNT(*)` subqueries per function.
 - Filter `pseudocode`, `decomp_lvars`, and `decomp_tokens` before joining graph results into decompiler-heavy queries. Use `func_addr`; exact `func_name` is also pushed down for `pseudocode` and `decomp_lvars`.
+
+
+The read-only `function_facts` point table exposes `source_context_json` and
+`report_json`, with one required hidden TEXT `_request_json`. Schema presence
+does not establish readiness: the SQL feature `functions.facts.forward.v1` is
+currently withheld pending producer/consumer qualification. Clients must require
+that feature before dispatch and retain an original qualified entry, full Source
+and native context; they must not invent a space or refresh a failed request.
+The native read capability `functions.facts.scalar.v1` is separate from SQL readiness
+and any writer capability. It covers the qualified scalar profile, including
+read-only programs, rather than arbitrary frame or signature layouts.
+
+The statement-owned public `functions.facts.forward.v1` extension carries bounded
+CBOR/base64 observations bound to the exact request bytes. A statement admits at
+most one originating Source read; additional filters fail before another read.
+Retain SQL completion/errors separately from SDK diagnostics. The SDK entry marker
+does not certify an RPC or native execution. Missing/incomplete evidence prevents
+a successful facts snapshot; SQL failure never means that the SDK was not entered.
+Source fences are optimistic observations, not one atomic native snapshot. The
+table has no INSERT, UPDATE, DELETE or automatic mutation surface.

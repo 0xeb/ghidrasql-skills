@@ -1,0 +1,4 @@
+interface:
+  display_name: "Deep Links"
+  short_description: "Generate clickable ghidrasql:// links and navigate Ghidra GUI"
+  default_prompt: "Use $deep-links to generate ghidrasql:// links via the deep_links table or navigate the connected Ghidra GUI."

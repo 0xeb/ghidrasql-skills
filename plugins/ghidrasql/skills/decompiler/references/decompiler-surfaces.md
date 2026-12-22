@@ -15,8 +15,8 @@ SELECT func_addr, text FROM pseudocode WHERE func_name = 'main';
 ```
 
 `pseudocode` returns at most one row per function. Prefer `func_addr` when you
-already know the address; exact `func_name = ...` is pushed down and can return
-multiple rows if names collide.
+already know the address. Exact `func_name = ...` enumerates the function catalog,
+then decompiles matching functions; it can return multiple rows if names collide.
 
 For a libghidra live source, one address-scoped row maps directly to
 `GetDecompilation(address, timeout_ms)`, which the extension implements with

@@ -7,10 +7,52 @@ Manual refresh procedure:
 2. `PRAGMA table_xinfo(<surface>);`
 3. Update owner mapping here when new surfaces appear.
 
-## Tables (67)
+## Tables (115)
 
 | Surface | Kind | Owner Skill | Cols | Writable | Notes |
 |---------|------|-------------|------|----------|-------|
+| `program_info` | generator | connect | 21 | — | Thin freshly fenced program/default-space metadata; nullable pointer/language/space facts; no block catalog |
+| `state_info` | virtual | connect | 5 | — | Auxiliary sidecar store status (`configured`, `directory`, `max_bytes`, `used_bytes`, `subsystems_json`); requires `--state-dir` or `GHIDRASQL_STATE_DIR` |
+| `state_kv` | virtual | connect / analysis | 6 | INSERT / UPDATE (`value`, `value_type`) / DELETE | Persistent auxiliary key-value store (`namespace`, `program_scope`, `key`, `value`, `value_type`, `updated_unix_ms`) in `state.sqlite`; writes rejected under `--readonly` or when unconfigured |
+| `deep_links` | generator | deep-links | 10 | — | Constrained `ghidrasql://` deep-link generator (`resource` + `addr`/`rva`/`name` required); validates targets and emits canonical percent-encoded URIs |
+| `deep_link_parse` | generator | deep-links | 12 | — | Parses and validates any `ghidrasql://` URI (`WHERE uri = '...'` required) |
+| `ghidra_instances` | virtual | deep-links | 11 | — | Live Ghidra GUI `LibGhidraHost` instances (`pid`, `url`, `project_path`, `project_name`, `program_path`, `program_name`, `sha256`, `self`) |
+| `primary_symbols` | generator | analysis | 8 | — | Required _addr; one primary nonexternal native symbol, observational ID/name provenance |
+| `memory_block_at` | generator | data | 16 | — | Required _addr, optional _space; negotiated qualified point containment, no inventory fallback |
+| `collection_partitions` | bounded control | analysis | 16 | — | Required partition point lookup; durable version, profile and live resolution status |
+| `collection_buckets` | bounded control | analysis | 15 | — | Version-fenced point/group/global keyset pages; v1 ASC, negotiated v2 explicit ASC/DESC; opaque group/order and metadata |
+| `collection_intents` | bounded control | analysis | 13 | — | Versioned indexed diagnostic intent pages; unresolved keys remain SQL NULL |
+| `collection_jobs` | bounded control | analysis | 26 | INSERT / UPDATE action | External durable store opt-in; atomic metadata/assignment jobs and bucket-to-set resolution; indexed status/idempotency lookup |
+| `collection_projection_jobs` | bounded control | analysis | 21 | INSERT / UPDATE action | Capability gated prepared projection/selection/index surface; explicit point/window inputs |
+| `collection_projection_info` | bounded control | analysis | 18 | — | Capability gated prepared projection/selection/index surface; explicit point/window inputs |
+| `collection_projection_groups` | bounded control | analysis | 17 | — | Capability gated prepared projection/selection/index surface; explicit point/window inputs |
+| `collection_view_info` | bounded control | analysis | 13 | — | Capability gated prepared projection/selection/index surface; explicit point/window inputs |
+| `collection_view_rows` | bounded control | analysis | 39 | — | Capability gated prepared projection/selection/index surface; explicit point/window inputs |
+| `collection_view_locations` | bounded control | analysis | 15 | — | Capability gated prepared projection/selection/index surface; explicit point/window inputs |
+| `collection_row_selections` | bounded control | analysis | 13 | INSERT / UPDATE action | Capability gated selection surface; ordered profile/projection descriptors require ordered capability |
+| `collection_row_selection_membership` | bounded control | analysis | 10 | — | Capability gated prepared projection/selection/index surface; explicit point/window inputs |
+| `collection_row_selection_rows` | bounded control | analysis | 18 | — | Capability gated prepared projection/selection/index surface; explicit point/window inputs |
+| `collection_metadata_indexes` | bounded control | analysis | 8 | — | Capability gated prepared projection/selection/index surface; explicit point/window inputs |
+| `collection_label_lookups` | bounded control | analysis | 11 | — | Capability gated prepared projection/selection/index surface; explicit point/window inputs |
+| `collection_label_presence` | bounded point | analysis | 10 | — | Experimental exact indexed INTEGER0/1 presence; one frame; errors never absence; explicit lab capability; ordinary builds disabled |
+| `collection_metadata_jobs` | bounded control | analysis | 21 | INSERT / UPDATE action | Experimental staged bucket metadata; explicit lab capability; ordinary builds disabled, explicit lab only; exact point/window inputs |
+| `collection_metadata_tree_namespaces` | bounded point | analysis | 7 | — | Experimental metadata-only namespace/root/count point; no native identity |
+| `collection_metadata_tree_jobs` | bounded control | analysis | 21 | INSERT / UPDATE action | Experimental metadata index/query/immutable view jobs; explicit lab capability; ordinary builds disabled |
+| `collection_metadata_tree_indexes` | bounded point | analysis | 14 | — | Captured live folder metadata; implicit root; original namespace version |
+| `collection_metadata_tree_queries` | bounded point | analysis | 14 | — | Literal label match plus ancestors, exact sibling order and dense eligible ranks |
+| `collection_metadata_tree_views` | bounded point | analysis | 15 | — | Immutable expansion roots; query/index leases retained |
+| `collection_metadata_tree_rows` | bounded window | analysis | 17 | — | Dense visible/eligible folder ranks, explicit window1..4096; root excluded |
+| `collection_metadata_tree_groups` | bounded point | analysis | 11 | — | Exact captured UUID lookup, including an explicit root descriptor |
+| `collection_metadata_tree_locations` | bounded point | analysis | 13 | — | One visible/hidden/outside_query/implicit_root/absent frame; bounded ancestors |
+| `collection_metadata_tree_row_contexts` | bounded window | analysis | 13 | — | Experimental; configured experimental capability required; immutable parent rank/sibling context, limit1..256 |
+| `collection_bucket_sets` | bounded control | analysis | 14 | — | Experimental staged bucket metadata; explicit lab capability; ordinary builds disabled, explicit lab only; exact point/window inputs |
+| `collection_bucket_set_rows` | bounded control | analysis | 10 | — | Experimental staged bucket metadata; explicit lab capability; ordinary builds disabled, explicit lab only; exact point/window inputs |
+| `collection_metadata_plans` | bounded control | analysis | 16 | — | Experimental staged bucket metadata; explicit lab capability; ordinary builds disabled, explicit lab only; exact point/window inputs |
+| `collection_metadata_plan_rows` | bounded control | analysis | 14 | — | Experimental staged bucket metadata; explicit lab capability; ordinary builds disabled, explicit lab only; exact point/window inputs |
+| `query_sets` | control | analysis | 9 | INSERT / UPDATE action | Immutable same-index all/ranges/keys/algebra, pinned dependencies and renewable leases |
+| `query_set_membership` | generator | analysis | 7 | — | Required set/query/start/limit; bounded target ranks with membership BOOLEAN |
+| `query_set_intersections` | control | analysis | 11 | INSERT / UPDATE action | Explicit asynchronous cross-filter disk materialization with budgets and exact ready count |
+| `query_set_rows` | generator | analysis | 21 | — | Dense selected member_rank/query_rank/address_key; materialized sets only |
 | `analysis_passes` | virtual | analysis | 7 | INSERT (`mode`) / DELETE (running row) | Background analysis jobs of the active program: `pass_id`, `mode` (`changed`\|`all`), `state` (`running`\|`done`\|`error`\|`cancelled`), `started_unix_ms`, `ended_unix_ms` (0 while running), `elapsed_ms`, `message`. `INSERT INTO analysis_passes(mode) VALUES ('all')` starts a job and returns at once; while it runs every other query fails with `analysis_running` (this table stays readable for polling); `DELETE ... WHERE state = 'running'` cancels it |
 | `binary` | virtual | connect | 3 | — | Key/value program metadata: `(key, value, type)`, one row per fact, `type ∈ {string, hex, bool, int}` (family-canonical shape, summary row first). Canonical keys `tool_name`, `tool_version`, `processor`, `filetype`, `image_base`, `entry_point`, `min_addr`, `max_addr`, `is_64bit`, `bits`, `endianness`, `filename`, `summary`, `md5`, `sha256` (best-effort rows omitted when unreported); ghidrasql extras `program_name`, `program_path`, `language_id`, `compiler_spec`, `analysis_id`, `host_service`, `is_headless`, `revision` |
 | `blocks` | virtual | disassembly | 6 | — | Filter by `func_addr` |
@@ -35,16 +77,22 @@ Manual refresh procedure:
 | `function_params` | virtual | decompiler | 6 | UPDATE (`param_name`, `param_type`) | Filter by `func_addr` |
 | `function_tag_mappings` | virtual | annotations | 2 | INSERT / DELETE | Key: func_addr + tag_name; auto-creates tag if absent |
 | `function_tags` | virtual | annotations | 2 | INSERT / DELETE | Key: name; DELETE cascades through mappings |
-| `funcs` | virtual | disassembly / annotations | 14 | UPDATE (`name`, `prototype`) | Main function table |
-| `imports` | virtual | disassembly | 3 | — | External imports |
+| `function_scan` | virtual | analysis | 13 | — | Read-only source-bound function window: addr,address_key,name,size,end_addr,flags,namespace,prototype,no_return,signature_source; required hidden inclusive uint64-bit `_start`,`_end`, and `_limit` 1..4096. `ORDER BY address_key` consumes native unsigned order; no name/size/rank capability. |
+| `function_facts` | virtual | analysis | 3 (one hidden) | — | Guarded scalar read: source_context_json,report_json and hidden _request_json. Requires an original qualified request. Schema presence is not forwarding readiness; require functions.facts.forward.v1, currently withheld. |
+| `function_indexes` | virtual | analysis | 10 | INSERT/UPDATE action | Explicit asynchronous disk snapshot: index_id,state,rows_scanned,count_kind,row_count,error,source_context,action,expires_unix_ms. Build/cancel/release; no implicit catalog download. |
+| `function_queries` | virtual | analysis | 18 | INSERT/UPDATE action | Immutable prepared global sort/filter/rank membership. query_id,index_id,sort,direction,literal,filter_fields,case_mode,state,rows_scanned,count_kind,row_count,error,source_context,action,expires_unix_ms. Count NULL/unknown until ready/exact. |
+| `function_query_rows` | virtual | analysis | 16 | — | Indexed rank window: rank,addr,address_key,name,size,end_addr,flags,namespace,prototype; required hidden query_id/start_rank/limit inputs prefixed `_`. Stale/nonready handles error. |
+| `function_query_locations` | virtual | analysis | 3 | — | Locate rank in a prepared query via required hidden `_query_id`,`_address_key`; no row for an absent subject in a valid ready query. |
+| `funcs` | virtual | disassembly / annotations | 16 | UPDATE (`name`, `prototype`) | Main function table |
+| `imports` | virtual | disassembly | 3 | — | External imports; `addr` is the import's IAT/GOT slot (joins `xrefs.to_addr`, `call_edges.dst_addr`) |
 | `instructions` | virtual | disassembly | 7 | — | Filter by `func_addr`, `addr`, or `mnemonic` |
 | `instruction_operands` | virtual | disassembly | 6 | — | One row per decoded operand (`addr`, `func_addr`, `operand_index`, `text`, `type_name`, `ref_type`); filter by `addr` or `func_addr` |
 | `live_meta` | virtual | connect | 7 | — | Live shared-host metadata |
 | `loops` | virtual | disassembly | 8 | — | Detected loop structures (header, latch, depth, kind) |
-| `memory_blocks` | virtual | data | 10 | INSERT / UPDATE (`start_addr`) / DELETE | Same map as `segments`; UPDATE `start_addr` rebases/moves block. Resize/rename/perm writes go through `segments`; required: `start_addr`, `end_addr` [, `name`, `perm`] |
+| `memory_blocks` | virtual | data | 18 | INSERT / UPDATE (`start_addr`) / DELETE | Same map as `segments`; UPDATE `start_addr` rebases/moves block. Resize/rename/perm writes go through `segments`; required: `start_addr`, `end_addr` [, `name`, `perm`] |
 | `bytes` | virtual | data / debugger | 10 | UPDATE (`value` — single-byte patch) | Every mapped byte, served by a streaming windowed generator; `value` NULL + `is_initialized=0` for uninitialized bytes. Point (`addr =`) and range predicates stream only the requested window; `WHERE is_initialized=1` = initialized-only view; UPDATE patches one initialized byte |
 | `byte_search` | virtual | data | 4 (+ hidden `pattern`, `start_addr`, `end_addr`, `max_results`) | — | Canonical cross-tool byte-pattern search (idasql shape). **Requires** `WHERE pattern = '<FlexHex>'` (or `byte_search('<FlexHex>')`); a bare scan errors. Visible: `addr`, `matched_hex` (spaced lowercase), `matched_bytes` (BLOB), `size`. Pure client-side over bounded 32 Ki candidate pages from `read_bytes`; `end_addr` is exclusive, overlap preserves cross-page matches, and `max_results`/SQL `LIMIT` stop future reads |
-| `names` | virtual | annotations | 6 | INSERT / UPDATE (`name`) / DELETE | Key: addr + name |
+| `names` | virtual | annotations | 9 | INSERT / UPDATE (`name`) / DELETE | Key: addr + name |
 | `parity_findings` | virtual | connect | 8 | — | Cross-tool parity analysis findings |
 | `perf_benchmarks` | virtual | connect | 10 | INSERT / DELETE | INSERT requires non-empty `bench_id` and **upserts by `bench_id`** (a second INSERT with the same `bench_id` replaces the record); each DELETE by `bench_id` is one host-side RPC; `DELETE FROM perf_benchmarks` (no WHERE) removes every row (one RPC per row); normal shutdown saves program Options |
 | `pcode_ops` | virtual | decompiler | 11 | — | P-code op stream per function (default high/SSA) — the low-IR surface: `func_addr`, `seq`, nullable `addr` (NULL only when absent; a real address 0 stays 0), `op` (canonical P-code mnemonic), `has_output`, `output_kind`, `output_size`, `input_count`, `is_ssa`, `maturity`, `stage`. Filter by `func_addr` plus optional `maturity = high\|raw` or `stage = ssa\|raw` for an O(1) single-function RPC |
@@ -59,7 +107,7 @@ Manual refresh procedure:
 | `relocations` | virtual | disassembly | 5 | — | Relocation entries |
 | `runtime_settings` | virtual | connect | 6 | UPDATE (`value`) | Writable live view over the runtime controls: `(key, value, type, scope, kind, settable)`, one row per runtime knob. `kind` is `value`/`action` and `settable` is 1 only when `UPDATE` is accepted, so writable knobs are discoverable with `WHERE settable = 1` rather than inferred from `scope`. Lists the 8 shared keys (`query_timeout_ms`, `queue_admission_timeout_ms`, `max_queue`, `hints_enabled`, `timeout_stack_depth`, `max_timeout_stack_depth`, plus the `timeout_push`/`timeout_pop` action verbs). Change a value with `UPDATE runtime_settings SET value=... WHERE key=...`; `key`/`type`/`scope`, the read-only rows and the action verbs reject writes; INSERT/DELETE are rejected. `timeout_push`/`timeout_pop` are PRAGMAs |
 | `search_index` | virtual | grep | 7 | — | Search term index |
-| `segments` | virtual | data | 6 | INSERT / UPDATE (`start_addr`, `end_addr`, `name`, `perm`) / DELETE | Same map as `memory_blocks`; UPDATE `start_addr` rebases/moves, `end_addr` resizes (grow appends+joins, shrink splits and DISCARDS the tail), `name` renames, `perm` sets R=4/W=2/X=1; each column writes independently; required: `start_addr`, `end_addr` [, `name`, `perm`] |
+| `segments` | virtual | data | 14 | INSERT / UPDATE (`start_addr`, `end_addr`, `name`, `perm`) / DELETE | Same map as `memory_blocks`; UPDATE `start_addr` rebases/moves, `end_addr` resizes (grow appends+joins, shrink splits and DISCARDS the tail), `name` renames, `perm` sets R=4/W=2/X=1; each column writes independently; required: `start_addr`, `end_addr` [, `name`, `perm`] |
 | `signatures` | virtual | annotations | 9 | UPDATE (`name` — function rows only, `prototype`) | UPDATE `name` renames the owning function (rejected for non-function rows); UPDATE `prototype` reapplies the signature |
 | `sql_capabilities` | virtual | connect | 5 | — | Feature capability matrix |
 | `stack_vars` | virtual | disassembly | 7 | — | Stack variables (`func_addr`, `var_id`, `name`, `var_type`, `stack_offset`, `size`, `is_param`); decompiler-free listing-layer frame. Filter by `func_addr` |
@@ -99,13 +147,14 @@ Manual refresh procedure:
 | `ir_v_calls` / `ir_v_mem_writes` / `ir_v_mem_reads` / `ir_v_branches` / `ir_v_arith` | decompiler | Portable low-IR semantic views over `pcode_ops` (`func_addr`, `seq`, `addr`, `op`); classify the op stream engine-agnostically. Filter by `func_addr` |
 | *(60 additional views)* | various | Use `SELECT name FROM pragma_table_list WHERE type='view';` to enumerate at runtime |
 
-## SQL Functions (21)
+## SQL Functions (23)
 
-21 distinct names, 22 registrations (`search_snippet` registers at arity 2 *and* 3).
+23 distinct names, 24 registrations (`search_snippet` registers at arity 2 *and* 3).
 
 | Family | Functions |
 |--------|-----------|
 | Utility | `hex(value)`, `normalize_text(text)` |
+| GUI & Deep Links | `get_ui_context_json()`, `ghidra_open_link(uri)` |
 | Search | `search_match(haystack, query)`, `search_score(haystack, query)`, `search_snippet(haystack, query[, radius])`, `search_rank(domain, haystack, query)` |
 | Type analysis | `type_family(decl)`, `type_is_pointer(decl)`, `type_strip_cv(decl)` |
 | Decompiler | `rename_local(func_addr, local_id, name)`, `set_local_type(func_addr, local_id, type_name)` |
@@ -162,3 +211,18 @@ INSERT-capable tables (18): `analysis_passes`, `bookmarks`, `breakpoints`,
 - `runtime_settings` is the writable SQL view over the runtime controls. Read a knob with `SELECT value FROM runtime_settings WHERE key='query_timeout_ms';`; change one with `UPDATE runtime_settings SET value='5000' WHERE key='query_timeout_ms';`. The two action verbs `timeout_push`/`timeout_pop` scope a temporary timeout (bounded stack, cap 64) and remain PRAGMAs. Only the `value` column is writable; `key`/`type`/`scope`/`kind`/`settable`, the read-only rows and the verbs reject writes, and INSERT/DELETE are rejected. `SELECT key FROM runtime_settings WHERE settable = 1` lists exactly the knobs an UPDATE will accept.
 - For column-level details at runtime: `PRAGMA table_xinfo('<table>');` or `.schema <table>` in the REPL.
 - View count (80) includes the `apply_type_*` INSTEAD OF INSERT views, the `ir_ops`/`ir_operands`/`ir_maturities`/`ir_v_*` low-IR views, and all named convenience views. Use `SELECT name FROM pragma_table_list WHERE type='view' ORDER BY name;` to enumerate at runtime.
+
+`--gui --readonly` and connected sources configured with `read_only=true` reject
+all program writes, including mutating SQL functions and save/discard, even when
+the program was already open. Reads and runtime/cache controls remain available;
+the GUI retains its normal save/discard behavior.
+
+Ordinary builds keep projection candidate capabilities disabled pending promotion; follow the analysis [projection reference](../../analysis/references/collection-projection.md) before use.
+
+The default schema excludes the embedding-only prepared annotation control. An
+explicit prepared profile may add `function_annotation_requests(request_json TEXT)`
+(one column, INSERT only). It admits only the canonical one-TEXT-bound INSERT,
+requires `functions.no_return.forward.v1` plus `functions.authority.v1`, and keeps
+native Source/E separate from SQL lifecycle authority. Native Sources currently
+withhold prepared forwarding. This conditional table does not change the default
+schema count. Missing transport delivery never establishes a safe retry.

@@ -114,3 +114,12 @@ curl -X POST http://127.0.0.1:8081/shutdown
 ```
 
 Wait for `java.exe` to fully exit before reusing the project directory. Force-killing leaves orphaned `*.lock` / `*.lock~` files behind.
+
+Guarded NoReturn forwarding is an explicit embedding profile, default off. Do not
+infer it from annotation reads, native capability discovery or schema presence.
+Only a prepared Source and both SQL forwarding/authority capabilities qualify
+admission to the exact single bound control INSERT. Retain the original read,
+qualified subject, ID, prior boolean, native Source and issued lifecycle token.
+The result preserves originating native evidence separately from SQL/HTTP errors.
+A lost response is uncertain; refresh/readback cannot repair that receipt or grant
+retry authority. Native Source prepared dispatch and UI editing are not enabled.

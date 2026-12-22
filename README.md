@@ -95,6 +95,8 @@ If you want to test directly from a checkout, keep the repo where it is and use 
 | `re-source` | Source reconstruction and structure-recovery workflows | Recovering structs, field layouts, and source-level intent |
 | `xrefs` | Callers, callees, call graph, and string-reference tracing | Dependency analysis, import usage, call-chain questions |
 | `types` | Type import, type exploration, and signature application | Structs, enums, typedefs, signatures, and declaration parsing |
+| `look` | Live Ghidra GUI context snapshot (`get_ui_context_json()`) | "What am I looking at?", "what's selected?", inspecting active view/cursor/Decompiler token |
+| `deep-links` | Clickable `ghidrasql://` deep links and GUI navigation | Generating `ghidrasql://` links for GUI sessions, registering OS click handler, jumping in Ghidra |
 | `functions` | SQL function catalog and function-oriented usage patterns | Looking up `ghidrasql` helper functions and choosing the right one |
 
 ## Links

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Look"
+  short_description: "Inspect the user's live Ghidra GUI view, cursor, and selection"
+  default_prompt: "Use $look to capture get_ui_context_json() and explain what I am currently looking at in Ghidra."

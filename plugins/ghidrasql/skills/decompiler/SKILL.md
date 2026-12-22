@@ -29,6 +29,9 @@ Route to:
 ## Function Scope Contract
 
 **Decompiler-backed tables MUST be function-scoped.** Use `func_addr` for decompiler-backed tables. `pseudocode` and `decomp_lvars` also support exact `func_name = ...` when you need name-based lookup.
+Exact-name lookup enumerates the function catalog before selecting functions to
+decompile. Prefer an already resolved entry address for on-demand reads; a name
+predicate is not an inventory-free point lookup.
 
 | Table | Predicate | Without it |
 |---|---|---|

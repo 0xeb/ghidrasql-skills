@@ -1,6 +1,6 @@
 {
   "name": "ghidrasql",
-  "version": "0.0.8",
+  "version": "0.0.9",
   "description": "GhidraSQL skills for live SQL analysis, decompilation, and annotation workflows.",
   "author": {
     "name": "Elias Bachaalany",

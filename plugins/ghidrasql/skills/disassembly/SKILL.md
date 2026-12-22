@@ -28,14 +28,19 @@ Route to:
 
 | Surface | Predicate | Pushdown? | Note |
 |---|---|---|---|
-| `funcs` | any | Indexed by `addr` | Cheap |
+| `funcs` | exact `WHERE addr = X` | **Yes** | Live exact-entry lookup; name filters, sorting and `LIMIT` alone enumerate functions. |
 | `blocks` | `WHERE func_addr = X` | **Yes** | Per-function CFG build |
 | `cfg_edges` | `WHERE func_addr = X` | **Yes** | Per-function CFG build |
-| `instructions` | exact `WHERE addr = X`, bounded `addr` range, **or** `WHERE func_addr = X` | **Yes** | Address points/ranges and containing-function predicates issue bounded source reads. A mnemonic-only predicate still scans the full instruction surface. |
-| `instruction_operands` | exact `WHERE addr = X` **or** `WHERE func_addr = X` | **Yes** | One-instruction or one-function bounded source read. |
+| `instructions` | exact `WHERE addr = X`, bounded `addr` range, **or** `WHERE func_addr = X` | **Yes, for instructions** | Narrows instruction reads; full function catalog attribution still runs, even if `func_addr` is omitted. A mnemonic-only predicate also scans instructions. |
+| `instruction_operands` | exact `WHERE addr = X` **or** `WHERE func_addr = X` | **Yes, for operands** | Narrows operand reads; full function catalog attribution still runs. `LIMIT` does not bound that work. |
 | `loops`, `switch_tables`, `dominators`, `post_dominators`, `tail_calls`, `function_chunks` | `WHERE func_addr = X` | Per-table | Most are per-function — verify via `PRAGMA table_xinfo` |
 
 For function-scoped questions, filter `instructions` directly by `func_addr`, or use the **`disasm_blocks`** and **`disasm_calls`** views (which also resolve callee names from `funcs`/`names`).
+
+These instruction/operand paths use numeric function extents for attribution;
+they do not certify arbitrary discontiguous/shared native bodies. A small output
+window is not an inventory-free source operation. Byte windows also load the
+function catalog and window attribution before paging byte values.
 
 ## Do This First
 

@@ -1,6 +1,6 @@
 # SQL Functions
 
-Complete catalog. **21 distinct names, 22 registrations** (`search_snippet` registers at arity 2 *and* 3 sharing one name).
+Complete catalog. **23 distinct names, 24 registrations** (`search_snippet` registers at arity 2 *and* 3 sharing one name).
 
 Verify live with:
 
@@ -11,7 +11,8 @@ WHERE name IN ('rename_local','set_local_type','parse_decls',
                'save_database','discard_changes','refresh_database',
                'program_revision','rebuild_strings','string_count','hex',
                'normalize_text','search_match','search_score','search_snippet',
-               'search_rank','type_family','type_is_pointer','type_strip_cv')
+               'search_rank','type_family','type_is_pointer','type_strip_cv',
+               'get_ui_context_json','ghidra_open_link')
 ORDER BY name, narg;
 ```
 
@@ -56,7 +57,7 @@ SELECT text FROM pseudocode WHERE func_addr = 0x401000;
 ## Formatting / Housekeeping
 
 - `hex(value)` — `"0x"`-prefixed uppercase hex string for an int64. Note: SQLite ships its own `hex()` (returns lowercase BLOB hex). ghidrasql overrides for int64 inputs; verify with `SELECT hex(0x401000)` returning `"0x401000"`.
-- `program_revision()` — Ghidra's native modification number for live sources. Matches `binary.revision`.
+- `program_revision()` — Ghidra's native modification number for live sources. Matches `SELECT value FROM binary WHERE key = 'revision'`.
 - `string_count()` — live count of detected strings.
 - `rebuild_strings()` — refresh string-table cache and return new count.
 
@@ -69,6 +70,11 @@ SELECT text FROM pseudocode WHERE func_addr = 0x401000;
   and fix the save path rather than treating re-application as normal workflow.
 - `discard_changes()` — roll back pending mutations. Returns `1`.
 - `refresh_database()` — explicitly reload the source. Returns `1`.
+
+## Live GUI Context and Deep Links
+
+- `get_ui_context_json()` — captures the active Ghidra GUI context (`available`, `capture`, `focused_widget`, `panes`, `program`, `code_context`, `selection`, `highlight`). Returns a stable `{"available":false,...}` envelope in headless/offline runtimes (never NULL or an error). See the `look` skill.
+- `ghidra_open_link(uri)` — validates and navigates a `ghidrasql://` URI via `UiService/NavigateUi`. Calls the connected GUI directly when GUI-attached; in headless/CLI sessions requires `UPDATE runtime_settings SET value='1' WHERE key='enable_deep_link_navigation'` before steering a matching live GUI instance. See the `deep-links` skill.
 
 ## Compatibility Cache Helpers
 
